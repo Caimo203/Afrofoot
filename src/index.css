@@ -1,0 +1,210 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Barlow Condensed", sans-serif;
+  --font-sans: "Plus Jakarta Sans", sans-serif;
+  --font-mono: "JetBrains Mono", monospace;
+}
+
+@layer base {
+  html,
+  body {
+    font-family: var(--font-sans);
+    margin: 0;
+    padding: 0;
+  }
+
+  html.overlay-mode,
+  html.overlay-mode body,
+  html.overlay-mode #root {
+    background: transparent !important;
+    overflow: hidden;
+  }
+}
+
+.font-broadcast {
+  font-family: var(--font-display);
+}
+
+.font-clock {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle African Bogolan / Kente geometric watermark pattern */
+.pattern-bogolan {
+  background-image: url("data:image/svg+xml,%3Csvg width='48' height='48' viewBox='0 0 48 48' xmlns='http://www.w3.org/2000/svg'%3E%3Cg fill='none' stroke='%23F59E0B' stroke-opacity='0.09' stroke-width='1.2'%3E%3Cpath d='M0 24L12 12L24 24L36 12L48 24'/%3E%3Cpath d='M0 36L12 24L24 36L36 24L48 36'/%3E%3Cpath d='M12 0L24 12L36 0'/%3E%3Cpath d='M24 24L24 36'/%3E%3Ccircle cx='12' cy='24' r='1.5' fill='%23F59E0B' fill-opacity='0.12'/%3E%3Ccircle cx='36' cy='24' r='1.5' fill='%23F59E0B' fill-opacity='0.12'/%3E%3C/g%3E%3C/svg%3E");
+  background-size: 48px 48px;
+}
+
+/* Subtle Broadcast Carbon geometric diagonal mesh */
+.pattern-carbon {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    rgba(255, 255, 255, 0.03) 0px,
+    rgba(255, 255, 255, 0.03) 2px,
+    transparent 2px,
+    transparent 8px
+  );
+}
+
+/* Authentic Kente accent ribbon (emerald, solar gold, crimson, carbon) */
+.kente-ribbon {
+  background: var(
+    --bf-ribbon,
+    repeating-linear-gradient(
+      90deg,
+      #064e3b 0px,
+      #064e3b 18px,
+      #f59e0b 18px,
+      #f59e0b 26px,
+      #dc2626 26px,
+      #dc2626 38px,
+      #0f172a 38px,
+      #0f172a 42px,
+      #f59e0b 42px,
+      #f59e0b 48px
+    )
+  );
+}
+
+/* Broadcast text shadows for crisp mobile & stream legibility */
+.broadcast-shadow {
+  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.85), 0 1px 2px rgba(0, 0, 0, 0.95);
+}
+
+.broadcast-card-shadow {
+  box-shadow: 0 12px 32px -6px rgba(0, 0, 0, 0.72), 0 4px 12px -2px rgba(0, 0, 0, 0.55);
+}
+
+/* Broadcast ticker scrolling */
+@keyframes broadcastTicker {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.animate-broadcast-ticker {
+  display: inline-flex;
+  white-space: nowrap;
+  will-change: transform;
+  animation: broadcastTicker var(--ticker-duration, 28s) linear infinite;
+}
+
+/* Broadcast Alert Animations */
+@keyframes alertSlamIn {
+  0% {
+    opacity: 0;
+    transform: scale(0.84) translateY(18px);
+  }
+  12% {
+    opacity: 1;
+    transform: scale(1.02) translateY(0);
+  }
+  18% {
+    transform: scale(1) translateY(0);
+  }
+  88% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.95) translateY(-12px);
+  }
+}
+
+.animate-alert-banner {
+  animation: alertSlamIn 5s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes goalSweep {
+  0% {
+    transform: translateX(-120%) skewX(-20deg);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.7;
+  }
+  55% {
+    transform: translateX(160%) skewX(-20deg);
+    opacity: 0;
+  }
+  100% {
+    transform: translateX(160%) skewX(-20deg);
+    opacity: 0;
+  }
+}
+
+.animate-goal-sweep {
+  animation: goalSweep 2.4s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+@keyframes cardFlipIn {
+  0% {
+    transform: perspective(600px) rotateY(-85deg) scale(0.75);
+    opacity: 0;
+  }
+  35% {
+    transform: perspective(600px) rotateY(8deg) scale(1.05);
+    opacity: 1;
+  }
+  50% {
+    transform: perspective(600px) rotateY(0deg) scale(1);
+    opacity: 1;
+  }
+  100% {
+    transform: perspective(600px) rotateY(0deg) scale(1);
+    opacity: 1;
+  }
+}
+
+.animate-card-flip {
+  animation: cardFlipIn 0.85s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes radarRipple {
+  0% {
+    transform: scale(0.6);
+    opacity: 0.85;
+  }
+  100% {
+    transform: scale(2.4);
+    opacity: 0;
+  }
+}
+
+.animate-radar-ripple {
+  animation: radarRipple 1.6s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+/* Custom sleek scrollbars for control room */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #0f172a;
+}
+::-webkit-scrollbar-thumb {
+  background: #334155;
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #f59e0b;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-broadcast-ticker,
+  .animate-goal-sweep,
+  .animate-radar-ripple {
+    animation: none;
+  }
+}
