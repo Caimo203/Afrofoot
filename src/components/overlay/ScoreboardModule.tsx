@@ -16,7 +16,7 @@ function formatKickoffClock(iso?: string): string | null {
 }
 
 export const ScoreboardModule: React.FC<ScoreboardModuleProps> = ({ state }) => {
-  const { formatted } = useMatchClock(state);
+  const { display } = useMatchClock(state);
   const isPortrait = state.orientation === 'portrait';
   const patternClass = getThemePatternClass(state.theme);
   const kickoffClock = formatKickoffClock(state.kickoffIso);
@@ -160,12 +160,20 @@ export const ScoreboardModule: React.FC<ScoreboardModuleProps> = ({ state }) => 
                     {state.period}
                   </div>
                   <div className="font-clock text-[17px] font-extrabold text-white leading-none mt-1 broadcast-shadow">
-                    {formatted}
+                    {display.main}
                   </div>
-                  {isInPlayClock && state.addedTime > 0 && (
-                    <div className="font-clock text-[10px] font-bold text-[#F59E0B] leading-none mt-0.5">
-                      +{state.addedTime}&apos;
+                  {isInPlayClock && display.stoppageLive ? (
+                    <div className="font-clock text-[10px] font-black text-[#F59E0B] leading-none mt-0.5 whitespace-nowrap">
+                      {display.stoppageLive}
+                      {state.addedTime > 0 ? ` (${state.addedTime}')` : ''}
                     </div>
+                  ) : (
+                    isInPlayClock &&
+                    display.addedLabel && (
+                      <div className="font-clock text-[10px] font-bold text-[#F59E0B] leading-none mt-0.5">
+                        {display.addedLabel}
+                      </div>
+                    )
                   )}
                 </>
               )}
@@ -362,14 +370,20 @@ export const ScoreboardModule: React.FC<ScoreboardModuleProps> = ({ state }) => 
                 </div>
                 <div className="flex items-baseline gap-1 mt-0.5">
                   <span className="font-clock text-xl font-bold text-white leading-none broadcast-shadow">
-                    {formatted}
+                    {display.main}
                   </span>
-                  {isInPlayClock && state.addedTime > 0 && (
+                  {isInPlayClock && !display.stoppageLive && display.addedLabel && (
                     <span className="font-clock text-xs font-bold text-[#F59E0B]">
-                      +{state.addedTime}
+                      {display.addedLabel}
                     </span>
                   )}
                 </div>
+                {isInPlayClock && display.stoppageLive && (
+                  <div className="font-clock text-[11px] font-black text-[#F59E0B] bg-black/45 px-1.5 py-0.5 rounded leading-none mt-0.5 whitespace-nowrap">
+                    {display.stoppageLive}
+                    {state.addedTime > 0 ? ` / +${state.addedTime}'` : ''}
+                  </div>
+                )}
               </>
             )}
           </div>

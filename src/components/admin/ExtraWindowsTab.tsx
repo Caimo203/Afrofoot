@@ -404,7 +404,10 @@ export const ExtraWindowsTab: React.FC<ExtraWindowsTabProps> = ({
     setLoadingActionId(`${win.id}-${m.id}`);
     setFeedback(null);
     try {
-      const imported = await fetchEspnFullMatch(m.id, m.leagueSlug);
+      const imported = await fetchEspnFullMatch(m.id, m.leagueSlug, {
+        includeStandings: false,
+        includeProbableLineups: win.kind === 'lineups',
+      });
       const isFinished = imported.period === 'Terminé';
       const isPreMatch = imported.period === 'Avant-match';
       const isStopped =
@@ -427,7 +430,7 @@ export const ExtraWindowsTab: React.FC<ExtraWindowsTabProps> = ({
         homeScore: isPreMatch ? 0 : imported.homeScore,
         awayScore: isPreMatch ? 0 : imported.awayScore,
         period: imported.period,
-        addedTime: 0,
+        addedTime: isPreMatch ? 0 : imported.stoppageMinutes || 0,
         clockRunning: imported.isClockRunning,
         clockBaseSeconds: isPreMatch ? 0 : imported.elapsedSeconds || 0,
         clockStartedAt: imported.isClockRunning ? Date.now() : null,

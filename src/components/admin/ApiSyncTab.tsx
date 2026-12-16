@@ -166,7 +166,7 @@ export const ApiSyncTab: React.FC<ApiSyncTabProps> = ({
         homeScore: isPreMatchImport ? 0 : imported.homeScore,
         awayScore: isPreMatchImport ? 0 : imported.awayScore,
         period: imported.period,
-        addedTime: 0,
+        addedTime: isPreMatchImport ? 0 : imported.stoppageMinutes || 0,
         clockBaseSeconds: isPreMatchImport ? 0 : imported.elapsedSeconds || 0,
         clockRunning: imported.isClockRunning,
         clockStartedAt: imported.isClockRunning ? Date.now() : null,
@@ -259,7 +259,7 @@ export const ApiSyncTab: React.FC<ApiSyncTabProps> = ({
           connectedFixtureLabel: `${m.homeName} vs ${m.awayName} (${m.leagueName})`,
           autoSyncEnabled: !isFinishedImport,
           syncRadar: true,
-          syncIntervalSeconds: prev.apiSync.syncIntervalSeconds || 3,
+          syncIntervalSeconds: Math.max(5, prev.apiSync.syncIntervalSeconds || 5),
           lastSyncedAt: Date.now(),
           processedEventKeys: imported.events.map((ev) => ev.key),
         },
@@ -280,9 +280,10 @@ export const ApiSyncTab: React.FC<ApiSyncTabProps> = ({
           ? `Match terminé importé (${parts.join(', ')}) — Score final affiché et radar arrêté.`
           : isPreMatchImport
           ? `Match à venir synchronisé (${parts.join(', ')}) — Passage auto en compo officielle et direct au coup d’envoi !`
-          : `Match importé (${parts.join(', ')}) et synchronisation rapide (${
-              apiSync.syncIntervalSeconds || 3
-            }s) activée ! Tout reste modifiable à la main.`
+          : `Match importé (${parts.join(', ')}) et synchronisation intelligente (${Math.max(
+              5,
+              apiSync.syncIntervalSeconds || 5
+            )}s) activée ! Tout reste modifiable à la main.`
       );
     } catch (err) {
       setError(
@@ -475,7 +476,7 @@ export const ApiSyncTab: React.FC<ApiSyncTabProps> = ({
               }`}
             >
               {apiSync.autoSyncEnabled
-                ? `Auto-Sync (${apiSync.syncIntervalSeconds || 3}s) : ACTIF`
+                ? `Auto-Sync (${Math.max(5, apiSync.syncIntervalSeconds || 5)}s) : ACTIF`
                 : 'Activer Auto-Sync'}
             </button>
           </div>
@@ -558,7 +559,7 @@ export const ApiSyncTab: React.FC<ApiSyncTabProps> = ({
 
           <div className="flex items-center gap-1.5">
             <span className="text-slate-400">Fréquence :</span>
-            {[3, 5, 10, 15].map((sec) => (
+            {[5, 10, 15, 30].map((sec) => (
               <button
                 key={sec}
                 type="button"
@@ -569,7 +570,7 @@ export const ApiSyncTab: React.FC<ApiSyncTabProps> = ({
                   }))
                 }
                 className={`px-2 py-0.5 rounded font-clock font-bold ${
-                  (apiSync.syncIntervalSeconds || 3) === sec
+                  Math.max(5, apiSync.syncIntervalSeconds || 5) === sec
                     ? 'bg-[#F59E0B] text-[#0F172A]'
                     : 'bg-slate-800 text-slate-300'
                 }`}
@@ -581,9 +582,10 @@ export const ApiSyncTab: React.FC<ApiSyncTabProps> = ({
         </div>
 
         <p className="text-[11px] text-slate-300/90">
-          Astuce : Vous pouvez modifier manuellement le score, les joueurs ou le
-          classement à tout moment. Décochez une case ci-dessus si vous voulez
-          garder vos modifications manuelles sans que la sync auto ne les écrase.
+          Sync intelligente : le chrono avance en continu (y compris en temps
+          additionnel 90+’ sans jamais boucler), aucune mise à jour inutile n’est
+          envoyée si rien n’a changé, et le rythme ralentit automatiquement en
+          Avant-match / Mi-temps.
         </p>
 
         {syncLog.length > 0 && (

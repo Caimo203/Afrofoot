@@ -203,6 +203,26 @@ export interface CustomCard {
   offsetY: number;
 }
 
+export interface SceneItemLayout {
+  visible: boolean;
+  scale: number;
+  anchor: AnchorPosition;
+  offsetX: number;
+  offsetY: number;
+}
+
+export interface BroadcastScene {
+  id: string;
+  name: string;
+  modules: Record<ModuleId, ModuleLayout>;
+  layoutsByOrientation: {
+    landscape: Record<ModuleId, ModuleLayout>;
+    portrait: Record<ModuleId, ModuleLayout>;
+  };
+  extraWindowsLayout: Record<string, SceneItemLayout>;
+  customCardsLayout: Record<string, SceneItemLayout>;
+}
+
 export type ExtraWindowKind =
   | 'scoreboard'
   | 'radar'
@@ -524,6 +544,9 @@ export interface BroadcastState {
   };
   customCards: CustomCard[];
   extraWindows: ExtraOverlayWindow[];
+
+  scenes: BroadcastScene[];
+  activeSceneId: string;
 
   activeAlert: BroadcastAlert | null;
 

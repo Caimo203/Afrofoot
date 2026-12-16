@@ -56,6 +56,7 @@ export default function App() {
     return (
       <OverlayView
         state={state}
+        updateState={updateState}
         onExitDirectOverlay={() => setInAppOverlay(false)}
       />
     );

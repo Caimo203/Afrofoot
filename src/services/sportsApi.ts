@@ -60,6 +60,7 @@ export interface ApiImportedMatchData {
   awayScore: number;
   period: MatchPeriod;
   elapsedSeconds: number;
+  stoppageMinutes?: number;
   isClockRunning: boolean;
   scorers: Scorer[];
   homeLineup?: TeamLineup;
@@ -69,6 +70,11 @@ export interface ApiImportedMatchData {
   events: ApiDetectedEvent[];
   radarActions: RadarAction[];
   radarStats?: RadarMatchStats;
+}
+
+export interface FetchEspnMatchOptions {
+  includeStandings?: boolean;
+  includeProbableLineups?: boolean;
 }
 
 export const ESPN_LEAGUE_PRESETS: { slug: string; label: string }[] = [
@@ -169,10 +175,70 @@ function mapRole(pos?: string | null): PlayerRole {
   return 'FWD';
 }
 
+export interface ParsedClockInfo {
+  baseMinutes: number;
+  stoppageMinutes: number;
+  totalSeconds: number;
+}
+
+function parseClockInfo(
+  clockStr?: string,
+  rawSeconds?: number
+): ParsedClockInfo {
+  if (clockStr) {
+    const cleaned = String(clockStr).trim();
+    // Match stoppage formats: "90'+4'", "90+4'", "45'+2", "105'+1'", "90+4:12"
+    const stoppageMatch = cleaned.match(/(\d+)\s*'?\s*\+\s*(\d+)(?::(\d+))?/);
+    if (stoppageMatch) {
+      const baseMinutes = parseInt(stoppageMatch[1], 10) || 0;
+      const stoppageMinutes = parseInt(stoppageMatch[2], 10) || 0;
+      const extraSecs = stoppageMatch[3] ? parseInt(stoppageMatch[3], 10) || 0 : 0;
+      return {
+        baseMinutes,
+        stoppageMinutes,
+        totalSeconds: (baseMinutes + stoppageMinutes) * 60 + extraSecs,
+      };
+    }
+
+    // Match MM:SS format: "84:23"
+    const mmssMatch = cleaned.match(/(\d+):(\d+)/);
+    if (mmssMatch) {
+      const mins = parseInt(mmssMatch[1], 10) || 0;
+      const secs = Math.min(59, parseInt(mmssMatch[2], 10) || 0);
+      return {
+        baseMinutes: mins,
+        stoppageMinutes: 0,
+        totalSeconds: mins * 60 + secs,
+      };
+    }
+
+    // Match simple minute format: "67'" or "90'"
+    const minMatch = cleaned.match(/(\d+)/);
+    if (minMatch) {
+      const mins = parseInt(minMatch[1], 10) || 0;
+      return {
+        baseMinutes: mins,
+        stoppageMinutes: 0,
+        totalSeconds: mins * 60,
+      };
+    }
+  }
+
+  if (typeof rawSeconds === 'number' && Number.isFinite(rawSeconds) && rawSeconds > 0) {
+    const mins = Math.floor(rawSeconds / 60);
+    return {
+      baseMinutes: mins,
+      stoppageMinutes: 0,
+      totalSeconds: Math.floor(rawSeconds),
+    };
+  }
+
+  return { baseMinutes: 0, stoppageMinutes: 0, totalSeconds: 0 };
+}
+
 function parseClockMinutes(clockStr?: string): number {
-  if (!clockStr) return 0;
-  const match = String(clockStr).match(/(\d+)/);
-  return match ? parseInt(match[1], 10) : 0;
+  const info = parseClockInfo(clockStr);
+  return info.baseMinutes + info.stoppageMinutes;
 }
 
 function formatLocalKickoff(isoDate?: string): string {
@@ -284,7 +350,7 @@ export async function searchEspnMatches(
 }
 
 function parseEspnStandingsEntries(entries: Record<string, any>[]): StandingRow[] {
-  return entries.slice(0, 12).map((entry, idx) => {
+  return entries.slice(0, 24).map((entry, idx) => {
     const stats: Record<string, any>[] = Array.isArray(entry.stats)
       ? entry.stats
       : [];
@@ -341,8 +407,10 @@ function mapEspnPeriod(status?: Record<string, any>): MatchPeriod {
 
 export async function fetchEspnFullMatch(
   eventId: string,
-  knownLeagueSlug?: string
+  knownLeagueSlug?: string,
+  options: FetchEspnMatchOptions = {}
 ): Promise<ApiImportedMatchData> {
+  const { includeStandings = true, includeProbableLineups = true } = options;
   const sumRes = await fetch(
     `https://site.api.espn.com/apis/site/v2/sports/soccer/all/summary?event=${encodeURIComponent(
       eventId
@@ -407,8 +475,13 @@ export async function fetchEspnFullMatch(
     period !== 'Mi-temps' &&
     period !== 'Terminé' &&
     period !== 'Tirs au but';
-  const clockMins =
-    period === 'Avant-match' ? 0 : parseClockMinutes(statusObj?.displayClock);
+  const clockInfo =
+    period === 'Avant-match'
+      ? { baseMinutes: 0, stoppageMinutes: 0, totalSeconds: 0 }
+      : parseClockInfo(
+          statusObj?.displayClock || statusObj?.type?.shortDetail,
+          typeof statusObj?.clock === 'number' ? statusObj.clock : undefined
+        );
 
   // Parse keyEvents for goals, cards, and substitutions
   const events: ApiDetectedEvent[] = [];
@@ -561,8 +634,8 @@ export async function fetchEspnFullMatch(
   const resolvedLeagueSlug = sum.header?.league?.slug || knownLeagueSlug;
 
   // Before kickoff, ESPN official match rosters aren't published yet (~1h before start).
-  // Automatically load the real ESPN team squad to display a genuine probable 11 (never stale players from a previous match!).
-  if ((!homeLineup || !awayLineup) && resolvedLeagueSlug) {
+  // Load real ESPN team squad only when requested (initial import), NOT every 5s during live polling!
+  if (includeProbableLineups && (!homeLineup || !awayLineup) && resolvedLeagueSlug) {
     const [probHome, probAway] = await Promise.all([
       !homeLineup
         ? fetchEspnTeamProbableLineup(resolvedLeagueSlug, homeId, homeTeam)
@@ -575,12 +648,14 @@ export async function fetchEspnFullMatch(
     if (!awayLineup && probAway) awayLineup = probAway;
   }
 
-  // Final guarantee: never return undefined lineups on a newly imported match
-  if (!homeLineup) {
-    homeLineup = { ...createDefaultLineupForTeam(homeTeam), source: 'probable' };
-  }
-  if (!awayLineup) {
-    awayLineup = { ...createDefaultLineupForTeam(awayTeam), source: 'probable' };
+  // Final guarantee on initial import: never return undefined lineups on a newly imported match
+  if (includeProbableLineups) {
+    if (!homeLineup) {
+      homeLineup = { ...createDefaultLineupForTeam(homeTeam), source: 'probable' };
+    }
+    if (!awayLineup) {
+      awayLineup = { ...createDefaultLineupForTeam(awayTeam), source: 'probable' };
+    }
   }
   const leagueName =
     sum.header?.league?.name ||
@@ -591,7 +666,7 @@ export async function fetchEspnFullMatch(
   const embeddedEntries = sum.standings?.groups?.[0]?.standings?.entries;
   if (Array.isArray(embeddedEntries) && embeddedEntries.length > 0) {
     standings = parseEspnStandingsEntries(embeddedEntries);
-  } else if (resolvedLeagueSlug) {
+  } else if (includeStandings && resolvedLeagueSlug) {
     try {
       const stRes = await fetch(
         `https://site.api.espn.com/apis/v2/sports/soccer/${encodeURIComponent(
@@ -932,7 +1007,7 @@ export async function fetchEspnFullMatch(
     const min =
       entry.timeDisplay ||
       p?.clock?.displayValue ||
-      `${Math.max(1, clockMins)}'`;
+      `${Math.max(1, clockInfo.baseMinutes + clockInfo.stoppageMinutes)}'`;
 
     radarActions.push({
       id: `ra-${entry.seqId || idx}-${mapped.eventType}-${min}`,
@@ -967,7 +1042,8 @@ export async function fetchEspnFullMatch(
     homeScore,
     awayScore,
     period,
-    elapsedSeconds: clockMins * 60,
+    elapsedSeconds: clockInfo.totalSeconds,
+    stoppageMinutes: clockInfo.stoppageMinutes,
     isClockRunning,
     scorers,
     homeLineup,
@@ -1830,6 +1906,8 @@ export async function fetchApiFootballFullMatch(
   }
 
   const stShort = String(f.fixture?.status?.short || '');
+  const afElapsed = Number(f.fixture?.status?.elapsed) || 0;
+  const afExtra = Number(f.fixture?.status?.extra) || 0;
   return {
     competitionName: String(f.league?.name || 'LIVE FOOTBALL').toUpperCase(),
     matchStage: f.league?.round || 'En direct',
@@ -1838,7 +1916,8 @@ export async function fetchApiFootballFullMatch(
     homeScore: f.goals?.home ?? 0,
     awayScore: f.goals?.away ?? 0,
     period: mapApiFootballPeriod(stShort),
-    elapsedSeconds: (f.fixture?.status?.elapsed || 0) * 60,
+    elapsedSeconds: (afElapsed + afExtra) * 60,
+    stoppageMinutes: afExtra > 0 ? afExtra : 0,
     isClockRunning: ['1H', '2H', 'ET', 'LIVE'].includes(stShort),
     scorers,
     homeLineup,

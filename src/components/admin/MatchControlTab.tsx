@@ -53,7 +53,7 @@ export const MatchControlTab: React.FC<MatchControlTabProps> = ({
   clearAlert,
   onOpenTeamModal,
 }) => {
-  const { formatted, elapsedSeconds } = useMatchClock(state);
+  const { display, elapsedSeconds } = useMatchClock(state);
 
   const [manualMin, setManualMin] = useState(
     String(Math.floor(elapsedSeconds / 60))
@@ -63,9 +63,11 @@ export const MatchControlTab: React.FC<MatchControlTabProps> = ({
   );
 
   useEffect(() => {
-    setManualMin(String(Math.floor(state.clockBaseSeconds / 60)));
-    setManualSec(String(state.clockBaseSeconds % 60).padStart(2, '0'));
-  }, [state.clockBaseSeconds]);
+    if (!state.clockRunning) {
+      setManualMin(String(Math.floor(state.clockBaseSeconds / 60)));
+      setManualSec(String(state.clockBaseSeconds % 60).padStart(2, '0'));
+    }
+  }, [state.clockBaseSeconds, state.clockRunning]);
 
   const [scorerTeam, setScorerTeam] = useState<'home' | 'away'>('home');
   const [scorerName, setScorerName] = useState('');
@@ -103,6 +105,17 @@ export const MatchControlTab: React.FC<MatchControlTabProps> = ({
     }));
     setManualMin('0');
     setManualSec('00');
+  };
+
+  const handleNudgeClock = (deltaSeconds: number) => {
+    updateState((prev) => {
+      const nextTotal = Math.max(0, computeElapsedSeconds(prev) + deltaSeconds);
+      return {
+        ...prev,
+        clockBaseSeconds: nextTotal,
+        clockStartedAt: prev.clockRunning ? Date.now() : null,
+      };
+    });
   };
 
   const handleApplyManualClock = (e: React.FormEvent) => {
@@ -425,12 +438,23 @@ export const MatchControlTab: React.FC<MatchControlTabProps> = ({
           </div>
           <div className="flex items-center gap-2 bg-slate-950 border border-slate-800 px-4 py-2 rounded-lg">
             <span className="font-clock text-2xl font-bold text-white">
-              {formatted}
+              {display.main}
             </span>
-            {state.addedTime > 0 && (
-              <span className="font-clock text-sm font-bold text-[#F59E0B]">
-                +{state.addedTime}&apos;
+            {display.stoppageLive ? (
+              <span className="font-clock text-lg font-extrabold text-[#F59E0B]">
+                {display.stoppageLive}
+                {display.addedLabel && (
+                  <span className="text-xs font-semibold text-amber-200/75 ml-1">
+                    / {display.addedLabel}
+                  </span>
+                )}
               </span>
+            ) : (
+              display.addedLabel && (
+                <span className="font-clock text-sm font-bold text-[#F59E0B]">
+                  {display.addedLabel}
+                </span>
+              )
             )}
           </div>
         </div>
@@ -454,6 +478,24 @@ export const MatchControlTab: React.FC<MatchControlTabProps> = ({
                 <Play className="w-4 h-4" /> Démarrer Chrono
               </>
             )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleNudgeClock(-60)}
+            className="px-2.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-clock font-bold text-slate-200 whitespace-nowrap shrink-0"
+            title="Reculer d'une minute"
+          >
+            -1m
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleNudgeClock(60)}
+            className="px-2.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-clock font-bold text-slate-200 whitespace-nowrap shrink-0"
+            title="Avancer d'une minute"
+          >
+            +1m
           </button>
 
           <button

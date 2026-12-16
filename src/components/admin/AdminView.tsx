@@ -9,6 +9,7 @@ import {
   ListOrdered,
   Maximize2,
   Monitor,
+  Move,
   Palette,
   Radar,
   RefreshCw,
@@ -20,7 +21,10 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { createDefaultLineupForTeam } from '../../data/teams';
-import { getDefaultModuleLayouts } from '../../hooks/useBroadcastSync';
+import {
+  getDefaultModuleLayouts,
+  reconcileSyncedClock,
+} from '../../hooks/useBroadcastSync';
 import { unlockBroadcastAudio } from '../../services/soundEngine';
 import {
   ApiMatchSummary,
@@ -40,7 +44,11 @@ import {
   SoundActionId,
   TeamProfile,
 } from '../../types/broadcast';
-import { OverlayCanvas } from '../overlay/OverlayView';
+import {
+  getTargetKey,
+  OverlayCanvas,
+  OverlayEditTarget,
+} from '../overlay/OverlayView';
 import { ApiSyncTab } from './ApiSyncTab';
 import { ExtraWindowsTab } from './ExtraWindowsTab';
 import { LayoutModulesTab } from './LayoutModulesTab';
@@ -49,6 +57,7 @@ import { MatchControlTab } from './MatchControlTab';
 import { MultiplexWidgetsTab } from './MultiplexWidgetsTab';
 import { ProfilesModal } from './ProfilesModal';
 import { RadarTab } from './RadarTab';
+import { SceneBar } from './SceneBar';
 import { SoundsTab } from './SoundsTab';
 import { StandingsTickerTab } from './StandingsTickerTab';
 import { TeamSelectorModal } from './TeamSelectorModal';
@@ -144,6 +153,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
     Record<string, boolean>
   >({});
   const [syncLog, setSyncLog] = useState<string[]>([]);
+  const [editPreviewMode, setEditPreviewMode] = useState(true);
+  const [selectedTargetKey, setSelectedTargetKey] = useState<string | null>(null);
   const [customPublicOrigin, setCustomPublicOrigin] = useState<string>(() => {
     try {
       return localStorage.getItem('afrofoot_public_base_url') || '';
@@ -156,6 +167,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
   stateRef.current = state;
   const syncInFlightRef = useRef(false);
   const multiplexInFlightRef = useRef(false);
+  const lastStandingsFetchAtRef = useRef<number>(0);
   const actionReplayTimersRef = useRef<number[]>([]);
 
   const clearReplayTimers = useCallback(() => {
@@ -164,6 +176,138 @@ export const AdminView: React.FC<AdminViewProps> = ({
   }, []);
 
   useEffect(() => clearReplayTimers, [clearReplayTimers]);
+
+  // Direct drag & resize handlers for Retour Antenne preview
+  const handleMovePreviewTarget = useCallback(
+    (target: OverlayEditTarget, offsetX: number, offsetY: number) => {
+      updateState((prev) => {
+        if (target.kind === 'module') {
+          return {
+            ...prev,
+            modules: {
+              ...prev.modules,
+              [target.id]: { ...prev.modules[target.id], offsetX, offsetY },
+            },
+          };
+        }
+        if (target.kind === 'extra') {
+          return {
+            ...prev,
+            extraWindows: (prev.extraWindows || []).map((w) =>
+              w.id === target.id ? { ...w, offsetX, offsetY } : w
+            ),
+          };
+        }
+        return {
+          ...prev,
+          customCards: prev.customCards.map((c) =>
+            c.id === target.id ? { ...c, offsetX, offsetY } : c
+          ),
+        };
+      });
+    },
+    [updateState]
+  );
+
+  const handleResizePreviewTarget = useCallback(
+    (target: OverlayEditTarget, scale: number) => {
+      updateState((prev) => {
+        if (target.kind === 'module') {
+          return {
+            ...prev,
+            modules: {
+              ...prev.modules,
+              [target.id]: { ...prev.modules[target.id], scale },
+            },
+          };
+        }
+        if (target.kind === 'extra') {
+          return {
+            ...prev,
+            extraWindows: (prev.extraWindows || []).map((w) =>
+              w.id === target.id ? { ...w, scale } : w
+            ),
+          };
+        }
+        return {
+          ...prev,
+          customCards: prev.customCards.map((c) =>
+            c.id === target.id ? { ...c, scale } : c
+          ),
+        };
+      });
+    },
+    [updateState]
+  );
+
+  const handleResetPreviewTarget = useCallback(
+    (target: OverlayEditTarget) => {
+      updateState((prev) => {
+        if (target.kind === 'module') {
+          const def = getDefaultModuleLayouts(prev.orientation)[target.id];
+          return {
+            ...prev,
+            modules: {
+              ...prev.modules,
+              [target.id]: {
+                ...def,
+                visible: prev.modules[target.id].visible,
+              },
+            },
+          };
+        }
+        if (target.kind === 'extra') {
+          return {
+            ...prev,
+            extraWindows: (prev.extraWindows || []).map((w) =>
+              w.id === target.id
+                ? { ...w, offsetX: 0, offsetY: 0, scale: 92 }
+                : w
+            ),
+          };
+        }
+        return {
+          ...prev,
+          customCards: prev.customCards.map((c) =>
+            c.id === target.id ? { ...c, offsetX: 0, offsetY: 0, scale: 100 } : c
+          ),
+        };
+      });
+    },
+    [updateState]
+  );
+
+  const handleHidePreviewTarget = useCallback(
+    (target: OverlayEditTarget) => {
+      setSelectedTargetKey(null);
+      updateState((prev) => {
+        if (target.kind === 'module') {
+          return {
+            ...prev,
+            modules: {
+              ...prev.modules,
+              [target.id]: { ...prev.modules[target.id], visible: false },
+            },
+          };
+        }
+        if (target.kind === 'extra') {
+          return {
+            ...prev,
+            extraWindows: (prev.extraWindows || []).map((w) =>
+              w.id === target.id ? { ...w, visible: false } : w
+            ),
+          };
+        }
+        return {
+          ...prev,
+          customCards: prev.customCards.map((c) =>
+            c.id === target.id ? { ...c, visible: false } : c
+          ),
+        };
+      });
+    },
+    [updateState]
+  );
 
   const isPrivateDevPreview =
     typeof window !== 'undefined' &&
@@ -283,7 +427,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
     });
   };
 
-  // Fast Live API Event + FotMob Radar (Actions & Live Stats) + Standings + Lineups Sync Handler
+  // Smart Live API Sync Handler (monotonic clock without 90' loops, no-op diff guard, gated secondary fetches)
   const performLiveSync = useCallback(
     async (forceRadarOverride = false) => {
       const current = stateRef.current;
@@ -293,18 +437,36 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
       syncInFlightRef.current = true;
       setIsSyncingNow(true);
-      const stamp = new Date().toLocaleTimeString('fr-FR', {
+      const nowMs = Date.now();
+      const stamp = new Date(nowMs).toLocaleTimeString('fr-FR', {
         hour: '2-digit',
         minute: '2-digit',
         second: '2-digit',
       });
+
+      const doScore = apiSync.syncScoreAndClock ?? true;
+      const doLineups = apiSync.syncLineups ?? true;
+      const doStandings = apiSync.syncStandings ?? true;
+      const doRadar =
+        forceRadarOverride ||
+        ((apiSync.syncRadar ?? true) && current.radar.autoSyncRadar);
+      const doAlerts = apiSync.syncAlerts ?? true;
+
+      // Only request standings endpoint on manual force or every 60s (avoids redundant HTTP calls every 5s)
+      const shouldFetchStandings =
+        doStandings &&
+        (forceRadarOverride || nowMs - lastStandingsFetchAtRef.current >= 60_000);
 
       try {
         const data =
           apiSync.provider === 'espn'
             ? await fetchEspnFullMatch(
                 apiSync.connectedFixtureId,
-                apiSync.connectedLeagueSlug
+                apiSync.connectedLeagueSlug,
+                {
+                  includeStandings: shouldFetchStandings,
+                  includeProbableLineups: false,
+                }
               )
             : apiSync.provider === 'apifootball'
             ? await fetchApiFootballFullMatch(
@@ -323,15 +485,12 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 awayScore: current.awayScore,
               });
 
+        if (shouldFetchStandings) {
+          lastStandingsFetchAtRef.current = nowMs;
+        }
+
         const known = new Set(apiSync.processedEventKeys);
         const newEvents = data.events.filter((ev) => !known.has(ev.key));
-        const doScore = apiSync.syncScoreAndClock ?? true;
-        const doLineups = apiSync.syncLineups ?? true;
-        const doStandings = apiSync.syncStandings ?? true;
-        const doRadar =
-          forceRadarOverride ||
-          ((apiSync.syncRadar ?? true) && current.radar.autoSyncRadar);
-        const doAlerts = apiSync.syncAlerts ?? true;
 
         const prevPeriod = current.period;
         const isFinishedNow = data.period === 'Terminé';
@@ -340,14 +499,42 @@ export const AdminView: React.FC<AdminViewProps> = ({
         const isStoppedPhase =
           isFinishedNow || isPreMatchNow || isHalftimeNow;
 
+        // Reconcile clock monotonically — NEVER resets local seconds or loops at 90:00!
+        const clockRes = doScore
+          ? reconcileSyncedClock(
+              {
+                period: current.period,
+                clockBaseSeconds: current.clockBaseSeconds,
+                clockRunning: current.clockRunning,
+                clockStartedAt: current.clockStartedAt,
+                addedTime: current.addedTime,
+              },
+              {
+                period: data.period,
+                elapsedSeconds: data.elapsedSeconds,
+                isClockRunning: data.isClockRunning,
+                stoppageMinutes: data.stoppageMinutes,
+              },
+              nowMs
+            )
+          : {
+              clockBaseSeconds: current.clockBaseSeconds,
+              clockRunning: current.clockRunning,
+              clockStartedAt: current.clockStartedAt,
+              addedTime: current.addedTime,
+              changed: false,
+            };
+
         const latestRadar = isStoppedPhase ? undefined : data.radarActions?.[0];
         const prevStats = current.radar.stats;
         const minuteStr =
-          data.elapsedSeconds > 0
+          data.stoppageMinutes && data.stoppageMinutes > 0
+            ? `${Math.max(45, Math.floor((data.elapsedSeconds - data.stoppageMinutes * 60) / 60))}+${data.stoppageMinutes}'`
+            : data.elapsedSeconds > 0
             ? `${Math.max(1, Math.floor(data.elapsedSeconds / 60))}'`
             : current.radar.minute || "1'";
 
-        // Detect live stat-delta events ONLY while play is actually live (never during Avant-match, Mi-temps or Terminé)
+        // Detect live stat-delta events ONLY while play is actually live
         let statDeltaAction: RadarAction | undefined;
         if (doRadar && !isStoppedPhase && data.radarStats) {
           const ns = data.radarStats;
@@ -360,7 +547,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
             x2?: number,
             y2?: number
           ): RadarAction => ({
-            id: `ra-stat-${Date.now()}-${team}-${eventType}`,
+            id: `ra-stat-${nowMs}-${team}-${eventType}`,
             minute: minuteStr,
             team,
             eventType,
@@ -369,7 +556,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
             y,
             x2,
             y2,
-            timestamp: Date.now(),
+            timestamp: nowMs,
           });
 
           if (ns.homeCorners > prevStats.homeCorners) {
@@ -436,19 +623,10 @@ export const AdminView: React.FC<AdminViewProps> = ({
               gainingHome ? 64 : 36,
               gainingHome ? 46 : 54
             );
-          } else if (!latestRadar) {
-            const homeLeadsPoss = ns.homePossession >= ns.awayPossession;
-            statDeltaAction = makeDelta(
-              homeLeadsPoss ? 'home' : 'away',
-              'possession',
-              `POSSESSION (${homeLeadsPoss ? ns.homePossession : ns.awayPossession}%)`,
-              homeLeadsPoss ? 62 : 38,
-              50
-            );
           }
         }
 
-        // Detect multiple newly arrived real commentary actions since lastActionId (only while live)
+        // Detect newly arrived commentary actions since lastActionId
         let replayQueue: RadarAction[] = [];
         const hasNewCommentary =
           !isStoppedPhase &&
@@ -476,11 +654,80 @@ export const AdminView: React.FC<AdminViewProps> = ({
         }
 
         const immediateAction = replayQueue[0];
+
+        // --- NO-OP DIFF GUARD: skip state mutation & broadcast when nothing changed! ---
+        const nextScoreHome = doScore ? data.homeScore : current.homeScore;
+        const nextScoreAway = doScore ? data.awayScore : current.awayScore;
+        const nextPeriodVal = doScore ? data.period : current.period;
+        const scoreChanged =
+          nextScoreHome !== current.homeScore ||
+          nextScoreAway !== current.awayScore;
+        const periodChanged = nextPeriodVal !== current.period;
+        const nextScorersList =
+          doScore && isPreMatchNow
+            ? []
+            : doScore &&
+              (data.scorers.length > 0 ||
+                (data.homeScore === 0 && data.awayScore === 0))
+            ? data.scorers
+            : current.scorers;
+        const scorersChanged =
+          JSON.stringify(nextScorersList) !== JSON.stringify(current.scorers);
+
+        const statsChanged =
+          doRadar &&
+          Boolean(data.radarStats) &&
+          JSON.stringify(data.radarStats) !== JSON.stringify(current.radar.stats);
+
+        const radarNeedsPark =
+          doRadar &&
+          isStoppedPhase &&
+          (current.radar.activeEvent !== 'none' ||
+            current.radar.actionLabel !==
+              (isFinishedNow
+                ? 'MATCH TERMINÉ'
+                : isHalftimeNow
+                ? 'MI-TEMPS'
+                : 'AVANT-MATCH'));
+
+        const lineupMayUpgrade =
+          doLineups &&
+          ((Boolean(data.homeLineup) &&
+            (data.homeLineup?.source === 'official' &&
+              current.lineups.home.source !== 'official')) ||
+            (Boolean(data.awayLineup) &&
+              (data.awayLineup?.source === 'official' &&
+                current.lineups.away.source !== 'official')) ||
+            newEvents.some((ev) => ev.type === 'SUBSTITUTION'));
+
+        const standingsChanged =
+          doStandings &&
+          Boolean(data.standings && data.standings.length > 0) &&
+          JSON.stringify(data.standings) !== JSON.stringify(current.standings);
+
+        const autoSyncStopping = isFinishedNow && current.apiSync.autoSyncEnabled;
+
+        const anythingChanged =
+          forceRadarOverride ||
+          scoreChanged ||
+          periodChanged ||
+          clockRes.changed ||
+          scorersChanged ||
+          statsChanged ||
+          radarNeedsPark ||
+          Boolean(immediateAction) ||
+          lineupMayUpgrade ||
+          standingsChanged ||
+          newEvents.length > 0 ||
+          autoSyncStopping;
+
+        if (!anythingChanged) {
+          return;
+        }
+
         clearReplayTimers();
 
         updateState((prev) => {
-          // Upgrade lineups cleanly: always upgrade probable -> official when official sheets drop before kickoff,
-          // and keep custom/live lineups updated if official sheets arrive
           const shouldTakeHomeLineup =
             doLineups &&
             Boolean(data.homeLineup) &&
@@ -594,7 +841,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                     : prev.radar.lastActionId,
                   stats: nextStats,
                   recentActions: isPreMatchNow ? [] : mergedRecent,
-                  updatedAt: Date.now(),
+                  updatedAt: nowMs,
                 }
               : doRadar && immediateAction
               ? {
@@ -616,7 +863,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                     : prev.radar.lastActionId || immediateAction.id,
                   stats: nextStats,
                   recentActions: mergedRecent,
-                  updatedAt: Date.now(),
+                  updatedAt: nowMs,
                 }
               : {
                   ...prev.radar,
@@ -627,31 +874,14 @@ export const AdminView: React.FC<AdminViewProps> = ({
           return {
             ...prev,
             kickoffIso: data.kickoffIso || prev.kickoffIso,
-            homeScore: doScore ? data.homeScore : prev.homeScore,
-            awayScore: doScore ? data.awayScore : prev.awayScore,
-            period: doScore ? data.period : prev.period,
-            clockBaseSeconds:
-              doScore && isPreMatchNow
-                ? 0
-                : doScore && data.elapsedSeconds > 0
-                ? data.elapsedSeconds
-                : prev.clockBaseSeconds,
-            addedTime:
-              doScore && isStoppedPhase ? 0 : prev.addedTime,
-            clockRunning: doScore ? data.isClockRunning : prev.clockRunning,
-            clockStartedAt: doScore
-              ? data.isClockRunning
-                ? Date.now()
-                : null
-              : prev.clockStartedAt,
-            scorers:
-              doScore && isPreMatchNow
-                ? []
-                : doScore &&
-                  (data.scorers.length > 0 ||
-                    (data.homeScore === 0 && data.awayScore === 0))
-                ? data.scorers
-                : prev.scorers,
+            homeScore: nextScoreHome,
+            awayScore: nextScoreAway,
+            period: nextPeriodVal,
+            clockBaseSeconds: clockRes.clockBaseSeconds,
+            addedTime: clockRes.addedTime,
+            clockRunning: clockRes.clockRunning,
+            clockStartedAt: clockRes.clockStartedAt,
+            scorers: nextScorersList,
             lineups: {
               ...prev.lineups,
               home: nextHomeLineup,
@@ -668,20 +898,22 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 : prev.standingsTitle,
             apiSync: {
               ...prev.apiSync,
-              // Stop auto-polling once the match is finished so no wasted requests or stale animations occur
               autoSyncEnabled: isFinishedNow
                 ? false
                 : prev.apiSync.autoSyncEnabled,
-              lastSyncedAt: Date.now(),
-              processedEventKeys: [
-                ...prev.apiSync.processedEventKeys,
-                ...newEvents.map((e) => e.key),
-              ],
+              lastSyncedAt: nowMs,
+              processedEventKeys:
+                newEvents.length > 0
+                  ? [
+                      ...prev.apiSync.processedEventKeys,
+                      ...newEvents.map((e) => e.key),
+                    ]
+                  : prev.apiSync.processedEventKeys,
             },
           };
         });
 
-        // Trigger live audio effect on brand-new real match radar events (only when match is live)
+        // Trigger live audio effect on brand-new real match radar events
         const hasFreshEventAction =
           hasNewCommentary ||
           (Boolean(statDeltaAction) &&
@@ -700,7 +932,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
           }
         }
 
-        // Sequence remaining unseen actions smoothly every 1.7s (FotMob style, only while live)
+        // Sequence remaining unseen actions smoothly every 1.7s
         if (doRadar && !isStoppedPhase && replayQueue.length > 1) {
           replayQueue.slice(1).forEach((stepAct, idx) => {
             const tId = window.setTimeout(() => {
@@ -742,7 +974,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
           });
         }
 
-        // Handle match phase transitions (Kickoff, Halftime, Full-Time) & live match events
+        // Handle match phase transitions & live match events
         const hasNewGoal = newEvents.some((ev) => ev.type === 'GOAL');
         const justFinished = doScore && prevPeriod !== 'Terminé' && isFinishedNow;
         const justHalftime = doScore && prevPeriod !== 'Mi-temps' && isHalftimeNow;
@@ -831,7 +1063,13 @@ export const AdminView: React.FC<AdminViewProps> = ({
             `[${stamp}] ${newEvents.length} nouvel(s) événement(s) : ${latest.type} (${latest.playerName})`,
             ...prev.slice(0, 14),
           ]);
-        } else {
+        } else if (
+          forceRadarOverride ||
+          scoreChanged ||
+          periodChanged ||
+          Boolean(immediateAction) ||
+          statsChanged
+        ) {
           const statsTxt =
             !isPreMatchNow && data.radarStats
               ? ` · Poss ${data.radarStats.homePossession}%-${data.radarStats.awayPossession}% · Corners ${data.radarStats.homeCorners}-${data.radarStats.awayCorners}`
@@ -841,12 +1079,12 @@ export const AdminView: React.FC<AdminViewProps> = ({
             : isHalftimeNow
             ? ' · MI-TEMPS'
             : isPreMatchNow
-            ? ' · AVANT-MATCH (en attente du coup d’envoi)'
-            : latestRadar
-            ? ` · Radar: ${latestRadar.label}`
+            ? ' · AVANT-MATCH'
+            : immediateAction
+            ? ` · Radar: ${immediateAction.label}`
             : '';
           setSyncLog((prev) => [
-            `[${stamp}] Sync OK (${data.homeScore}-${data.awayScore})${statsTxt}${statusNote}`,
+            `[${stamp}] MAJ Direct (${data.homeScore}-${data.awayScore})${statsTxt}${statusNote}`,
             ...prev.slice(0, 14),
           ]);
         }
@@ -865,7 +1103,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
     [clearReplayTimers, triggerAlert, triggerSound, updateState]
   );
 
-  // One-click Full Radar Automation (enables auto radar, live stats, 3s polling, and syncs instantaneously!)
+  // One-click Full Radar Automation (enables auto radar, live stats, 5s smart polling, and syncs immediately!)
   const handleAutomateAllRadar = useCallback(async (): Promise<boolean> => {
     updateState((prev) => ({
       ...prev,
@@ -887,7 +1125,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
         autoSyncEnabled:
           Boolean(prev.apiSync.connectedFixtureId) &&
           prev.period !== 'Terminé',
-        syncIntervalSeconds: 3,
+        syncIntervalSeconds: Math.max(5, prev.apiSync.syncIntervalSeconds || 5),
       },
     }));
 
@@ -904,6 +1142,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
       setIsSyncingNow(true);
       try {
         const imported = await fetchEspnFullMatch(m.id, m.leagueSlug);
+        lastStandingsFetchAtRef.current = Date.now();
         const isFinishedImport = imported.period === 'Terminé';
         const isPreMatchImport = imported.period === 'Avant-match';
         const isHalftimeImport = imported.period === 'Mi-temps';
@@ -940,7 +1179,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
           awayScore: isPreMatchImport ? 0 : imported.awayScore,
           period: imported.period,
           clockBaseSeconds: isPreMatchImport ? 0 : imported.elapsedSeconds || 0,
-          addedTime: 0,
+          addedTime: isPreMatchImport ? 0 : imported.stoppageMinutes || 0,
           clockRunning: imported.isClockRunning,
           clockStartedAt: imported.isClockRunning ? Date.now() : null,
           scorers: isPreMatchImport ? [] : imported.scorers,
@@ -1027,7 +1266,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
             connectedFixtureLabel: `${m.homeName} vs ${m.awayName} (${m.leagueName})`,
             autoSyncEnabled: !isFinishedImport,
             syncRadar: true,
-            syncIntervalSeconds: 3,
+            syncIntervalSeconds: Math.max(5, prev.apiSync.syncIntervalSeconds || 5),
             lastSyncedAt: Date.now(),
             processedEventKeys: imported.events.map((ev) => ev.key),
           },
@@ -1039,45 +1278,74 @@ export const AdminView: React.FC<AdminViewProps> = ({
     [clearReplayTimers, updateState]
   );
 
-  const handleRefreshMultiplexNow = useCallback(async () => {
-    const items = stateRef.current.multiplex.matches;
-    if (!items || items.length === 0) return;
-    if (multiplexInFlightRef.current) return;
-    multiplexInFlightRef.current = true;
-    setIsRefreshingMultiplex(true);
-    try {
-      const fresh = await refreshMultiplexMatches(items);
-      updateState((prev) => ({
-        ...prev,
-        multiplex: {
-          ...prev.multiplex,
-          matches: fresh,
-          lastSyncedAt: Date.now(),
-        },
-      }));
-    } finally {
-      multiplexInFlightRef.current = false;
-      setIsRefreshingMultiplex(false);
-    }
-  }, [updateState]);
+  const handleRefreshMultiplexNow = useCallback(
+    async (manual = false) => {
+      const items = stateRef.current.multiplex.matches;
+      if (!items || items.length === 0) return;
+      if (!manual && items.every((m) => m.isFinished || !m.fixtureId)) return;
+      if (multiplexInFlightRef.current) return;
+      multiplexInFlightRef.current = true;
+      setIsRefreshingMultiplex(true);
+      try {
+        const fresh = await refreshMultiplexMatches(items);
+        if (JSON.stringify(fresh) !== JSON.stringify(items)) {
+          updateState((prev) => ({
+            ...prev,
+            multiplex: {
+              ...prev.multiplex,
+              matches: fresh,
+              lastSyncedAt: Date.now(),
+            },
+          }));
+        }
+      } finally {
+        multiplexInFlightRef.current = false;
+        setIsRefreshingMultiplex(false);
+      }
+    },
+    [updateState]
+  );
 
+  // Smart Adaptive Auto-Polling: stops on Terminé, slows to 20s during Avant-match / Mi-temps, pauses when tab hidden
   useEffect(() => {
-    if (!state.apiSync.autoSyncEnabled || !state.apiSync.connectedFixtureId) {
+    if (
+      !state.apiSync.autoSyncEnabled ||
+      !state.apiSync.connectedFixtureId ||
+      state.period === 'Terminé'
+    ) {
       return;
     }
-    const intervalMs = Math.max(3, state.apiSync.syncIntervalSeconds || 3) * 1000;
+    const isIdlePhase =
+      state.period === 'Avant-match' || state.period === 'Mi-temps';
+    const intervalMs = isIdlePhase
+      ? 20_000
+      : Math.max(5, state.apiSync.syncIntervalSeconds || 5) * 1000;
+
     const timer = window.setInterval(() => {
+      if (document.hidden) return;
       void performLiveSync();
     }, intervalMs);
-    return () => window.clearInterval(timer);
+
+    const onVisChange = () => {
+      if (!document.hidden) {
+        void performLiveSync();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisChange);
+
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisChange);
+    };
   }, [
     state.apiSync.autoSyncEnabled,
     state.apiSync.connectedFixtureId,
     state.apiSync.syncIntervalSeconds,
+    state.period,
     performLiveSync,
   ]);
 
-  // Live sync handler for a single user-created ExtraOverlayWindow
+  // Live sync handler for a single user-created ExtraOverlayWindow (monotonic clock + no-op diff guard)
   const handleSyncExtraWindow = useCallback(
     async (winId: string) => {
       const win = (stateRef.current.extraWindows || []).find(
@@ -1086,6 +1354,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
       if (!win) return;
 
       setSyncingWindowIds((prev) => ({ ...prev, [winId]: true }));
+      const nowMs = Date.now();
       try {
         if (
           (win.kind === 'scoreboard' ||
@@ -1095,13 +1364,62 @@ export const AdminView: React.FC<AdminViewProps> = ({
         ) {
           const data = await fetchEspnFullMatch(
             win.connectedFixtureId,
-            win.connectedLeagueSlug
+            win.connectedLeagueSlug,
+            {
+              includeStandings: false,
+              includeProbableLineups: false,
+            }
           );
           const isFinished = data.period === 'Terminé';
           const isPreMatch = data.period === 'Avant-match';
           const isStopped =
             isFinished || isPreMatch || data.period === 'Mi-temps';
           const latestRadar = isStopped ? undefined : data.radarActions?.[0];
+
+          const clockRes = reconcileSyncedClock(
+            {
+              period: win.period || '1ère MT',
+              clockBaseSeconds: win.clockBaseSeconds ?? 0,
+              clockRunning: win.clockRunning ?? false,
+              clockStartedAt: win.clockStartedAt ?? null,
+              addedTime: win.addedTime ?? 0,
+            },
+            {
+              period: data.period,
+              elapsedSeconds: data.elapsedSeconds,
+              isClockRunning: data.isClockRunning,
+              stoppageMinutes: data.stoppageMinutes,
+            },
+            nowMs
+          );
+
+          const nextHomeScore = isPreMatch ? 0 : data.homeScore;
+          const nextAwayScore = isPreMatch ? 0 : data.awayScore;
+          const nextScorers = isPreMatch
+            ? []
+            : data.scorers.length > 0 ||
+              (data.homeScore === 0 && data.awayScore === 0)
+            ? data.scorers
+            : win.scorers || [];
+
+          const radarChanged =
+            Boolean(win.radar) &&
+            ((latestRadar && latestRadar.id !== win.radar?.lastActionId) ||
+              (Boolean(data.radarStats) &&
+                JSON.stringify(data.radarStats) !==
+                  JSON.stringify(win.radar?.stats)) ||
+              (isStopped && win.radar?.activeEvent !== 'none'));
+
+          const changed =
+            nextHomeScore !== (win.homeScore ?? 0) ||
+            nextAwayScore !== (win.awayScore ?? 0) ||
+            data.period !== win.period ||
+            clockRes.changed ||
+            JSON.stringify(nextScorers) !== JSON.stringify(win.scorers || []) ||
+            radarChanged ||
+            (isFinished && win.autoSync !== false);
+
+          if (!changed) return;
 
           updateState((prev) => ({
             ...prev,
@@ -1110,24 +1428,16 @@ export const AdminView: React.FC<AdminViewProps> = ({
               return {
                 ...w,
                 autoSync: isFinished ? false : w.autoSync,
-                lastSyncedAt: Date.now(),
+                lastSyncedAt: nowMs,
                 kickoffIso: data.kickoffIso || w.kickoffIso,
-                homeScore: isPreMatch ? 0 : data.homeScore,
-                awayScore: isPreMatch ? 0 : data.awayScore,
+                homeScore: nextHomeScore,
+                awayScore: nextAwayScore,
                 period: data.period,
-                clockBaseSeconds: isPreMatch
-                  ? 0
-                  : data.elapsedSeconds > 0
-                  ? data.elapsedSeconds
-                  : w.clockBaseSeconds ?? 0,
-                clockRunning: data.isClockRunning,
-                clockStartedAt: data.isClockRunning ? Date.now() : null,
-                scorers: isPreMatch
-                  ? []
-                  : data.scorers.length > 0 ||
-                    (data.homeScore === 0 && data.awayScore === 0)
-                  ? data.scorers
-                  : w.scorers || [],
+                addedTime: clockRes.addedTime,
+                clockBaseSeconds: clockRes.clockBaseSeconds,
+                clockRunning: clockRes.clockRunning,
+                clockStartedAt: clockRes.clockStartedAt,
+                scorers: nextScorers,
                 lineups: w.lineups
                   ? {
                       ...w.lineups,
@@ -1168,7 +1478,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                             ? w.radar.stats
                             : data.radarStats,
                         recentActions: isPreMatch ? [] : data.radarActions,
-                        updatedAt: Date.now(),
+                        updatedAt: nowMs,
                       }
                     : {
                         ...w.radar,
@@ -1195,7 +1505,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                           data.radarActions.length > 0
                             ? data.radarActions
                             : w.radar.recentActions,
-                        updatedAt: Date.now(),
+                        updatedAt: nowMs,
                       }
                   : w.radar,
               };
@@ -1203,7 +1513,10 @@ export const AdminView: React.FC<AdminViewProps> = ({
           }));
         } else if (win.kind === 'standings' && win.connectedLeagueSlug) {
           const st = await fetchEspnLeagueStandings(win.connectedLeagueSlug);
-          if (st.rows.length > 0) {
+          if (
+            st.rows.length > 0 &&
+            JSON.stringify(st.rows) !== JSON.stringify(win.standings || [])
+          ) {
             updateState((prev) => ({
               ...prev,
               extraWindows: (prev.extraWindows || []).map((w) =>
@@ -1211,7 +1524,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   ? {
                       ...w,
                       standings: st.rows,
-                      lastSyncedAt: Date.now(),
+                      lastSyncedAt: nowMs,
                     }
                   : w
               ),
@@ -1222,23 +1535,30 @@ export const AdminView: React.FC<AdminViewProps> = ({
           win.multiplex &&
           win.multiplex.matches.length > 0
         ) {
+          if (win.multiplex.matches.every((m) => m.isFinished || !m.fixtureId)) {
+            return;
+          }
           const fresh = await refreshMultiplexMatches(win.multiplex.matches);
-          updateState((prev) => ({
-            ...prev,
-            extraWindows: (prev.extraWindows || []).map((w) =>
-              w.id === winId && w.multiplex
-                ? {
-                    ...w,
-                    lastSyncedAt: Date.now(),
-                    multiplex: {
-                      ...w.multiplex,
-                      matches: fresh,
-                      lastSyncedAt: Date.now(),
-                    },
-                  }
-                : w
-            ),
-          }));
+          if (
+            JSON.stringify(fresh) !== JSON.stringify(win.multiplex.matches)
+          ) {
+            updateState((prev) => ({
+              ...prev,
+              extraWindows: (prev.extraWindows || []).map((w) =>
+                w.id === winId && w.multiplex
+                  ? {
+                      ...w,
+                      lastSyncedAt: nowMs,
+                      multiplex: {
+                        ...w.multiplex,
+                        matches: fresh,
+                        lastSyncedAt: nowMs,
+                      },
+                    }
+                  : w
+              ),
+            }));
+          }
         }
       } catch {
         // Silent fail on transient network error for secondary windows
@@ -1257,28 +1577,37 @@ export const AdminView: React.FC<AdminViewProps> = ({
     const wins = (stateRef.current.extraWindows || []).filter(
       (w) =>
         w.autoSync !== false &&
+        w.period !== 'Terminé' &&
         (Boolean(w.connectedFixtureId) ||
           (w.kind === 'standings' && Boolean(w.connectedLeagueSlug)) ||
-          (w.kind === 'multiplex' && (w.multiplex?.matches.length || 0) > 0))
+          (w.kind === 'multiplex' &&
+            (w.multiplex?.matches || []).some(
+              (m) => Boolean(m.fixtureId) && !m.isFinished
+            )))
     );
     if (wins.length === 0) return;
     await Promise.all(wins.map((w) => handleSyncExtraWindow(w.id)));
   }, [handleSyncExtraWindow]);
 
-  // Automatic 10s live score refresh for all connected Extra Windows
+  // Automatic 15s live score refresh for active connected Extra Windows (paused when tab hidden)
   const activeExtraSyncCount = (state.extraWindows || []).filter(
     (w) =>
       w.autoSync !== false &&
+      w.period !== 'Terminé' &&
       (Boolean(w.connectedFixtureId) ||
         (w.kind === 'standings' && Boolean(w.connectedLeagueSlug)) ||
-        (w.kind === 'multiplex' && (w.multiplex?.matches.length || 0) > 0))
+        (w.kind === 'multiplex' &&
+          (w.multiplex?.matches || []).some(
+            (m) => Boolean(m.fixtureId) && !m.isFinished
+          )))
   ).length;
 
   useEffect(() => {
     if (activeExtraSyncCount === 0) return;
     const timer = window.setInterval(() => {
+      if (document.hidden) return;
       void handleSyncAllExtraWindows();
-    }, 10_000);
+    }, 15_000);
     return () => window.clearInterval(timer);
   }, [activeExtraSyncCount, handleSyncAllExtraWindows]);
 
@@ -1308,7 +1637,17 @@ export const AdminView: React.FC<AdminViewProps> = ({
           groupIdx,
           maxRows > 0 ? maxRows : undefined
         );
-        if (res.rows.length > 0) {
+        const isManualOverride =
+          overrideSlug !== undefined ||
+          overrideGroupIndex !== undefined ||
+          overrideMaxRows !== undefined;
+        const rowsChanged =
+          res.rows.length > 0 &&
+          (isManualOverride ||
+            res.title !== current.standingsTitle ||
+            JSON.stringify(res.rows) !== JSON.stringify(current.standings));
+
+        if (rowsChanged) {
           updateState((prev) => ({
             ...prev,
             standingsTitle: res.title,
@@ -1331,12 +1670,13 @@ export const AdminView: React.FC<AdminViewProps> = ({
     [updateState]
   );
 
-  // Automatic 30s live refresh for the main Standings championship when enabled
+  // Automatic 45s live refresh for the main Standings championship when enabled (paused when tab hidden)
   useEffect(() => {
     if (!state.standingsAutoSync || !state.standingsLeagueSlug) return;
     const timer = window.setInterval(() => {
+      if (document.hidden) return;
       void handleSyncMainStandings();
-    }, 30_000);
+    }, 45_000);
     return () => window.clearInterval(timer);
   }, [
     state.standingsAutoSync,
@@ -1346,21 +1686,23 @@ export const AdminView: React.FC<AdminViewProps> = ({
     handleSyncMainStandings,
   ]);
 
-  // Automatic 15s live score refresh for tracked Multiplex other matches
+  // Automatic 20s live score refresh for tracked Multiplex other matches (skips finished matches & hidden tabs)
+  const activeMultiplexLiveCount = state.multiplex.matches.filter(
+    (m) => Boolean(m.fixtureId) && !m.isFinished
+  ).length;
+
   useEffect(() => {
-    if (
-      !state.multiplex.autoSync ||
-      state.multiplex.matches.filter((m) => Boolean(m.fixtureId)).length === 0
-    ) {
+    if (!state.multiplex.autoSync || activeMultiplexLiveCount === 0) {
       return;
     }
     const timer = window.setInterval(() => {
-      void handleRefreshMultiplexNow();
-    }, 15_000);
+      if (document.hidden) return;
+      void handleRefreshMultiplexNow(false);
+    }, 20_000);
     return () => window.clearInterval(timer);
   }, [
     state.multiplex.autoSync,
-    state.multiplex.matches.length,
+    activeMultiplexLiveCount,
     handleRefreshMultiplexNow,
   ]);
 
@@ -1522,6 +1864,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Multi-Scenes Bar (OBS-style instant scene switching & creation) */}
+      <SceneBar state={state} updateState={updateState} />
 
       {/* Main 3-Column Studio Workspace */}
       <div className="flex-1 flex flex-col lg:flex-row min-h-0">
@@ -1687,7 +2032,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
               <MultiplexWidgetsTab
                 state={state}
                 updateState={updateState}
-                onRefreshMultiplexNow={handleRefreshMultiplexNow}
+                onRefreshMultiplexNow={() => handleRefreshMultiplexNow(true)}
                 isRefreshingMultiplex={isRefreshingMultiplex}
               />
             )}
@@ -1725,27 +2070,47 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
         {/* Right Live Preview Monitor & OBS / TikTok Direct Sync Links */}
         <section className="xl:w-[480px] lg:w-[460px] bg-[#0F172A] border-t lg:border-t-0 lg:border-l border-slate-800 p-4 flex flex-col gap-3 shrink-0">
-          <div className="flex items-center justify-between">
-            <div>
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
               <h2 className="text-xs font-bold uppercase tracking-wider text-white">
                 Retour Antenne (Aperçu en direct)
               </h2>
               <p className="text-[11px] text-slate-400">
-                {isPortrait
+                {editPreviewMode
+                  ? 'Glissez les modules ou tirez le coin doré pour redimensionner'
+                  : isPortrait
                   ? 'Mode Portrait 9:16 — TikTok / OBS Vertical'
                   : 'Mode Paysage 16:9 — OBS / TikTok Horizontal'}
               </p>
             </div>
-            <span className="font-clock text-[11px] font-bold text-[#F59E0B]">
-              {serverConnected
-                ? overlayClients > 0
-                  ? `${overlayClients} OVERLAY CONNECTÉ`
-                  : 'SYNC PRÊT'
-                : 'SYNC LOCAL'}
-            </span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setEditPreviewMode((v) => !v);
+                  setSelectedTargetKey(null);
+                }}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10px] font-extrabold border transition-colors whitespace-nowrap ${
+                  editPreviewMode
+                    ? 'bg-[#F59E0B] text-[#0F172A] border-amber-300'
+                    : 'bg-slate-900 text-slate-300 border-slate-700 hover:text-white'
+                }`}
+                title="Activer ou verrouiller le déplacement manuel sur l'aperçu"
+              >
+                <Move className="w-3 h-3" />
+                {editPreviewMode ? 'Main : ON' : 'Main : OFF'}
+              </button>
+              <span className="font-clock text-[10px] font-bold text-[#F59E0B]">
+                {serverConnected
+                  ? overlayClients > 0
+                    ? `${overlayClients} LIVE`
+                    : 'PRÊT'
+                  : 'LOCAL'}
+              </span>
+            </div>
           </div>
 
-          {/* Scaled Live Overlay Canvas */}
+          {/* Scaled Live Overlay Canvas (with direct drag & resize manipulation) */}
           <div className="flex-1 flex items-center justify-center rounded-xl bg-[#070B14] border border-slate-800 p-3 overflow-hidden min-h-[270px]">
             <div
               className="relative overflow-hidden rounded-lg border border-slate-700/80 shadow-2xl"
@@ -1764,7 +2129,20 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   transformOrigin: 'top left',
                 }}
               >
-                <OverlayCanvas state={state} showPreviewGuides />
+                <OverlayCanvas
+                  state={state}
+                  showPreviewGuides
+                  interactiveEdit={editPreviewMode}
+                  canvasScale={previewScale}
+                  selectedTargetKey={selectedTargetKey}
+                  onSelectTarget={(t) =>
+                    setSelectedTargetKey(t ? getTargetKey(t) : null)
+                  }
+                  onMoveTarget={handleMovePreviewTarget}
+                  onResizeTarget={handleResizePreviewTarget}
+                  onResetTarget={handleResetPreviewTarget}
+                  onHideTarget={handleHidePreviewTarget}
+                />
               </div>
             </div>
           </div>

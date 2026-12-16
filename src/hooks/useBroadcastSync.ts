@@ -10,11 +10,14 @@ import {
 import {
   AlertType,
   BroadcastAlert,
+  BroadcastScene,
   BroadcastState,
+  MatchPeriod,
   ModuleId,
   ModuleLayout,
   OverlayOrientation,
   SavedBroadcastProfile,
+  SceneItemLayout,
   SoundActionId,
 } from '../types/broadcast';
 
@@ -357,6 +360,29 @@ export function createInitialBroadcastState(): BroadcastState {
     ],
     extraWindows: [],
 
+    scenes: [
+      {
+        id: 'scene-main',
+        name: 'Scène 1 — Match Direct',
+        modules: landscapeModules,
+        layoutsByOrientation: {
+          landscape: landscapeModules,
+          portrait: portraitModules,
+        },
+        extraWindowsLayout: {},
+        customCardsLayout: {
+          'card-cta-1': {
+            visible: false,
+            scale: 100,
+            anchor: 'bottom-left',
+            offsetX: 28,
+            offsetY: -66,
+          },
+        },
+      },
+    ],
+    activeSceneId: 'scene-main',
+
     activeAlert: null,
 
     soundSettings: createDefaultSoundSettings(),
@@ -367,7 +393,7 @@ export function createInitialBroadcastState(): BroadcastState {
       theSportsDbKey: '3',
       apiFootballKey: '',
       autoSyncEnabled: false,
-      syncIntervalSeconds: 3,
+      syncIntervalSeconds: 5,
       syncScoreAndClock: true,
       syncLineups: true,
       syncStandings: true,
@@ -449,6 +475,76 @@ export function normalizeBroadcastState(
     recentActions: rawRecent,
   };
 
+  const normalizedExtraWindows = Array.isArray(raw.extraWindows)
+    ? raw.extraWindows
+    : [];
+  const normalizedCustomCards = Array.isArray(raw.customCards)
+    ? raw.customCards
+    : fallback.customCards;
+
+  const buildDefaultScene = (): BroadcastScene => {
+    const extraWindowsLayout: Record<string, SceneItemLayout> = {};
+    normalizedExtraWindows.forEach((w) => {
+      extraWindowsLayout[w.id] = {
+        visible: w.visible,
+        scale: w.scale,
+        anchor: w.anchor,
+        offsetX: w.offsetX,
+        offsetY: w.offsetY,
+      };
+    });
+    const customCardsLayout: Record<string, SceneItemLayout> = {};
+    normalizedCustomCards.forEach((c) => {
+      customCardsLayout[c.id] = {
+        visible: c.visible,
+        scale: c.scale,
+        anchor: c.anchor,
+        offsetX: c.offsetX,
+        offsetY: c.offsetY,
+      };
+    });
+    return {
+      id: 'scene-main',
+      name: 'Scène 1 — Match Direct',
+      modules: mergedModules,
+      layoutsByOrientation: {
+        landscape: landscapeLayouts,
+        portrait: portraitLayouts,
+      },
+      extraWindowsLayout,
+      customCardsLayout,
+    };
+  };
+
+  const normalizedScenes: BroadcastScene[] =
+    Array.isArray(raw.scenes) && raw.scenes.length > 0
+      ? raw.scenes.map((sc, i) => ({
+          id: sc.id || `scene-${i + 1}`,
+          name: sc.name || `Scène ${i + 1}`,
+          modules: {
+            ...getDefaultModuleLayouts(orientation),
+            ...(sc.modules || {}),
+          },
+          layoutsByOrientation: {
+            landscape: {
+              ...getDefaultModuleLayouts('landscape'),
+              ...(sc.layoutsByOrientation?.landscape || {}),
+            },
+            portrait: {
+              ...getDefaultModuleLayouts('portrait'),
+              ...(sc.layoutsByOrientation?.portrait || {}),
+            },
+          },
+          extraWindowsLayout: sc.extraWindowsLayout || {},
+          customCardsLayout: sc.customCardsLayout || {},
+        }))
+      : [buildDefaultScene()];
+
+  const activeSceneId =
+    raw.activeSceneId && normalizedScenes.some((s) => s.id === raw.activeSceneId)
+      ? raw.activeSceneId
+      : normalizedScenes[0].id;
+
   return {
     ...fallback,
     ...raw,
@@ -483,7 +579,10 @@ export function normalizeBroadcastState(
           : fallback.liveWidget.pollOptions,
     },
     radar: cleanedRadar,
-    extraWindows: Array.isArray(raw.extraWindows) ? raw.extraWindows : [],
+    customCards: normalizedCustomCards,
+    extraWindows: normalizedExtraWindows,
+    scenes: normalizedScenes,
+    activeSceneId,
     soundSettings: {
       ...fallback.soundSettings,
       ...(raw.soundSettings || {}),
@@ -499,7 +598,7 @@ export function normalizeBroadcastState(
     apiSync: {
       ...fallback.apiSync,
       ...(raw.apiSync || {}),
-      syncIntervalSeconds: raw.apiSync?.syncIntervalSeconds || 3,
+      syncIntervalSeconds: raw.apiSync?.syncIntervalSeconds || 5,
       syncRadar: raw.apiSync?.syncRadar ?? true,
     },
     lineups: {
@@ -542,7 +641,10 @@ export function persistSavedProfiles(profiles: SavedBroadcastProfile[]): void {
 }
 
 export function computeElapsedSeconds(
-  state: BroadcastState,
+  state: Pick<
+    BroadcastState,
+    'clockRunning' | 'clockBaseSeconds' | 'clockStartedAt'
+  >,
   nowMs = Date.now()
 ): number {
   if (!state.clockRunning || !state.clockStartedAt) {
@@ -553,18 +655,236 @@ export function computeElapsedSeconds(
 }
 
 export function formatMatchClock(totalSeconds: number): string {
-  const mins = Math.floor(totalSeconds / 60);
-  const secs = totalSeconds % 60;
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+export interface BroadcastClockDisplay {
+  /** Main clock text (e.g. "34:18", or "90:00" when in stoppage time) */
+  main: string;
+  /** Live ticking stoppage text when past regulation (e.g. "+03:24"), or null */
+  stoppageLive: string | null;
+  /** Announced/synced stoppage allowance (e.g. "+5'"), or null */
+  addedLabel: string | null;
+  /** Whether we are currently ticking inside stoppage time */
+  inStoppage: boolean;
+}
+
+/**
+ * Formats match time cleanly like TV broadcasts (Canal+ / beIN):
+ * Never loops back at 45:00 / 90:00 / 120:00; smoothly ticks stoppage seconds continuously until Terminé!
+ */
+export function formatBroadcastClock(
+  totalSeconds: number,
+  period: MatchPeriod,
+  addedTime: number
+): BroadcastClockDisplay {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const regulationCap =
+    period === '1ère MT'
+      ? 45 * 60
+      : period === '2ème MT'
+      ? 90 * 60
+      : period === 'Prolongations'
+      ? 120 * 60
+      : null;
+
+  if (regulationCap !== null && safe >= regulationCap) {
+    const extraSec = safe - regulationCap;
+    const exMin = Math.floor(extraSec / 60);
+    const exSec = extraSec % 60;
+    const effectiveAdded = Math.max(addedTime || 0, exMin > 0 ? exMin : 0);
+    return {
+      main: formatMatchClock(regulationCap),
+      stoppageLive: `+${String(exMin).padStart(2, '0')}:${String(exSec).padStart(2, '0')}`,
+      addedLabel: effectiveAdded > 0 ? `+${effectiveAdded}'` : null,
+      inStoppage: true,
+    };
+  }
+
+  return {
+    main: formatMatchClock(safe),
+    stoppageLive: null,
+    addedLabel: addedTime > 0 ? `+${addedTime}'` : null,
+    inStoppage: false,
+  };
+}
+
+export interface ClockSyncResult {
+  clockBaseSeconds: number;
+  clockRunning: boolean;
+  clockStartedAt: number | null;
+  addedTime: number;
+  changed: boolean;
+}
+
+/**
+ * Monotonic, jitter-free clock reconciliation between local ticking clock and live API updates.
+ * Fixes the 90:00 / 45:00 loop bug by NEVER resetting the local seconds when the API reports the same minute,
+ * and smoothly advancing into stoppage time (90:00 +01:00 -> +04:00 -> ...) until the match ends!
+ */
+export function reconcileSyncedClock(
+  prev: {
+    period: MatchPeriod;
+    clockRunning: boolean;
+    clockBaseSeconds: number;
+    clockStartedAt: number | null;
+    addedTime: number;
+  },
+  incoming: {
+    period: MatchPeriod;
+    elapsedSeconds: number;
+    stoppageMinutes?: number;
+    isClockRunning: boolean;
+  },
+  nowMs = Date.now()
+): ClockSyncResult {
+  const isPreMatch = incoming.period === 'Avant-match';
+  const isStopped =
+    isPreMatch ||
+    incoming.period === 'Mi-temps' ||
+    incoming.period === 'Terminé' ||
+    incoming.period === 'Tirs au but';
+
+  if (isStopped) {
+    const nextBase = isPreMatch
+      ? 0
+      : incoming.elapsedSeconds > 0
+      ? incoming.elapsedSeconds
+      : computeElapsedSeconds(prev, nowMs);
+    const nextAdded = 0;
+    const changed =
+      prev.clockRunning !== false ||
+      prev.clockStartedAt !== null ||
+      prev.clockBaseSeconds !== nextBase ||
+      prev.addedTime !== nextAdded;
+    return {
+      clockBaseSeconds: nextBase,
+      clockRunning: false,
+      clockStartedAt: null,
+      addedTime: nextAdded,
+      changed,
+    };
+  }
+
+  const currentElapsed = computeElapsedSeconds(prev, nowMs);
+  const periodChanged = prev.period !== incoming.period;
+  const incomingStoppage = Math.max(0, incoming.stoppageMinutes || 0);
+  const nextAdded = periodChanged
+    ? incomingStoppage
+    : incomingStoppage > 0
+    ? Math.max(prev.addedTime || 0, incomingStoppage)
+    : prev.addedTime || 0;
+
+  // If period just changed (e.g., Avant-match -> 1ère MT, Mi-temps -> 2ème MT, 2ème MT -> Prolongations), snap cleanly
+  if (periodChanged || !prev.clockRunning || !prev.clockStartedAt) {
+    const targetSec =
+      incoming.elapsedSeconds > 0
+        ? incoming.elapsedSeconds
+        : incoming.period === '2ème MT'
+        ? 45 * 60
+        : incoming.period === 'Prolongations'
+        ? 90 * 60
+        : 0;
+    const changed =
+      prev.clockRunning !== incoming.isClockRunning ||
+      prev.clockBaseSeconds !== targetSec ||
+      prev.addedTime !== nextAdded ||
+      (incoming.isClockRunning && !prev.clockStartedAt);
+    return {
+      clockBaseSeconds: targetSec,
+      clockRunning: incoming.isClockRunning,
+      clockStartedAt: incoming.isClockRunning ? nowMs : null,
+      addedTime: nextAdded,
+      changed,
+    };
+  }
+
+  // Same live period & clock already running smoothly:
+  const currentMin = Math.floor(currentElapsed / 60);
+  const incomingMin = Math.floor(incoming.elapsedSeconds / 60);
+  const regulationCap =
+    incoming.period === '1ère MT'
+      ? 45 * 60
+      : incoming.period === '2ème MT'
+      ? 90 * 60
+      : incoming.period === 'Prolongations'
+      ? 120 * 60
+      : null;
+
+  // CRITICAL: Once in stoppage time (45'+, 90'+, 120'+), NEVER rewind back to 45:00/90:00/120:00
+  // even if the live API lags and keeps reporting "90'" or "90'+2'" while the match continues!
+  // Only jump forward if API reports an even later stoppage minute; otherwise tick continuously until Terminé/Mi-temps.
+  if (regulationCap !== null && currentElapsed >= regulationCap) {
+    if (incoming.elapsedSeconds <= currentElapsed + 35) {
+      return {
+        clockBaseSeconds: prev.clockBaseSeconds,
+        clockRunning: prev.clockRunning,
+        clockStartedAt: prev.clockStartedAt,
+        addedTime: nextAdded,
+        changed: nextAdded !== (prev.addedTime || 0),
+      };
+    }
+    return {
+      clockBaseSeconds: incoming.elapsedSeconds,
+      clockRunning: incoming.isClockRunning,
+      clockStartedAt: incoming.isClockRunning ? nowMs : null,
+      addedTime: nextAdded,
+      changed: true,
+    };
+  }
+
+  // Regular play: if API reports 0, same minute, or lags behind by up to 3 minutes,
+  // NEVER reset local seconds — keep smooth monotonic ticking!
+  if (
+    incoming.elapsedSeconds <= 0 ||
+    incomingMin === currentMin ||
+    (incomingMin < currentMin && currentElapsed - incoming.elapsedSeconds < 180)
+  ) {
+    return {
+      clockBaseSeconds: prev.clockBaseSeconds,
+      clockRunning: prev.clockRunning,
+      clockStartedAt: prev.clockStartedAt,
+      addedTime: nextAdded,
+      changed: nextAdded !== (prev.addedTime || 0),
+    };
+  }
+
+  // API moved ahead to a newer minute OR huge correction (>3min) -> resync cleanly
+  return {
+    clockBaseSeconds: incoming.elapsedSeconds,
+    clockRunning: incoming.isClockRunning,
+    clockStartedAt: incoming.isClockRunning ? nowMs : null,
+    addedTime: nextAdded,
+    changed: true,
+  };
 }
 
 export function getCurrentMinuteString(state: BroadcastState): string {
   const secs = computeElapsedSeconds(state);
+  const disp = formatBroadcastClock(secs, state.period, state.addedTime);
+  if (disp.inStoppage) {
+    const regMin =
+      state.period === '1ère MT'
+        ? 45
+        : state.period === '2ème MT'
+        ? 90
+        : 120;
+    const extraMin = Math.max(1, Math.floor((secs - regMin * 60) / 60) + 1);
+    return `${regMin}+${extraMin}'`;
+  }
   const mins = Math.max(1, Math.floor(secs / 60) + 1);
   return `${mins}'`;
 }
 
-export function useMatchClock(state: BroadcastState) {
+export function useMatchClock(
+  state: Pick<
+    BroadcastState,
+    'clockRunning' | 'clockBaseSeconds' | 'clockStartedAt' | 'period' | 'addedTime'
+  >
+) {
   const [elapsedSeconds, setElapsedSeconds] = useState(() =>
     computeElapsedSeconds(state)
   );
@@ -580,9 +900,16 @@ export function useMatchClock(state: BroadcastState) {
     return () => window.clearInterval(id);
   }, [state.clockRunning, state.clockBaseSeconds, state.clockStartedAt]);
 
+  const display = formatBroadcastClock(
+    elapsedSeconds,
+    state.period,
+    state.addedTime
+  );
+
   return {
     elapsedSeconds,
     formatted: formatMatchClock(elapsedSeconds),
+    display,
     currentMinute: Math.floor(elapsedSeconds / 60),
   };
 }
@@ -718,6 +1045,7 @@ export function useBroadcastSync(
       void pushStateToServer(latestStateRef.current);
 
       const statusPoll = window.setInterval(async () => {
+        if (typeof document !== 'undefined' && document.hidden) return;
         try {
           const res = await fetch(
             `/api/status?room=${encodeURIComponent(roomId)}`,
@@ -743,7 +1071,7 @@ export function useBroadcastSync(
         } catch {
           setServerConnected(false);
         }
-      }, 2500);
+      }, 8000);
 
       return () => {
         window.clearInterval(statusPoll);
@@ -766,9 +1094,15 @@ export function useBroadcastSync(
     let receivedServerState = false;
 
     const applyIncomingOverlayState = (rawIncoming: BroadcastState) => {
-      const normalized = normalizeBroadcastState(rawIncoming);
       receivedServerState = true;
       setServerConnected(true);
+      if (
+        rawIncoming.updatedAt &&
+        latestStateRef.current.updatedAt === rawIncoming.updatedAt
+      ) {
+        return;
+      }
+      const normalized = normalizeBroadcastState(rawIncoming);
       setState(normalized);
       try {
         localStorage.setItem(STATE_STORAGE_KEY, JSON.stringify(normalized));
@@ -852,22 +1186,69 @@ export function useBroadcastSync(
       };
     });
 
+    const nextLayoutsByOri = {
+      landscape: activeOri === 'landscape' ? updatedActive : updatedOther,
+      portrait: activeOri === 'portrait' ? updatedActive : updatedOther,
+    };
+
+    // Snapshot active layout automatically into the currently active Scene so switching scenes preserves all edits!
+    const extraWindowsLayout: Record<string, SceneItemLayout> = {};
+    (next.extraWindows || []).forEach((w) => {
+      extraWindowsLayout[w.id] = {
+        visible: w.visible,
+        scale: w.scale,
+        anchor: w.anchor,
+        offsetX: w.offsetX,
+        offsetY: w.offsetY,
+      };
+    });
+    const customCardsLayout: Record<string, SceneItemLayout> = {};
+    (next.customCards || []).forEach((c) => {
+      customCardsLayout[c.id] = {
+        visible: c.visible,
+        scale: c.scale,
+        anchor: c.anchor,
+        offsetX: c.offsetX,
+        offsetY: c.offsetY,
+      };
+    });
+
+    const nextScenes = (next.scenes || []).map((sc) =>
+      sc.id === next.activeSceneId
+        ? {
+            ...sc,
+            modules: updatedActive,
+            layoutsByOrientation: nextLayoutsByOri,
+            extraWindowsLayout,
+            customCardsLayout,
+          }
+        : sc
+    );
+
     return {
       ...next,
-      layoutsByOrientation: {
-        landscape: activeOri === 'landscape' ? updatedActive : updatedOther,
-        portrait: activeOri === 'portrait' ? updatedActive : updatedOther,
-      },
+      layoutsByOrientation: nextLayoutsByOri,
+      scenes: nextScenes,
     };
   };
 
+  const storageTimerRef = useRef<number | null>(null);
+
   const broadcast = useCallback(
     (next: BroadcastState) => {
-      try {
-        localStorage.setItem(STATE_STORAGE_KEY, JSON.stringify(next));
-      } catch {
-        // ignore storage quota errors
+      // Debounce synchronous localStorage JSON serialization so 60fps drag/sliders never stutter
+      if (storageTimerRef.current !== null) {
+        window.clearTimeout(storageTimerRef.current);
       }
+      storageTimerRef.current = window.setTimeout(() => {
+        storageTimerRef.current = null;
+        try {
+          localStorage.setItem(STATE_STORAGE_KEY, JSON.stringify(next));
+        } catch {
+          // ignore storage quota errors
+        }
+      }, 100);
+
       if (channelRef.current) {
         channelRef.current.postMessage({
           senderId: senderIdRef.current,
@@ -886,6 +1267,7 @@ export function useBroadcastSync(
     (updater: (prev: BroadcastState) => BroadcastState) => {
       setState((prev) => {
         const rawNext = updater(prev);
+        if (rawNext === prev) return prev;
         const next = syncLayoutsConsistency({
           ...rawNext,
           updatedAt: Date.now(),
