@@ -13,6 +13,7 @@ import {
 import { getThemeCssVariables } from '../../data/themes';
 import { AlertBanner } from './AlertBanner';
 import { CustomCardItem } from './CustomCardItem';
+import { ExtraWindowRenderer } from './ExtraWindowRenderer';
 import { LineupsModule } from './LineupsModule';
 import { LiveWidgetModule } from './LiveWidgetModule';
 import { MultiplexModule } from './MultiplexModule';
@@ -276,6 +277,21 @@ export const OverlayCanvas: React.FC<OverlayCanvasProps> = ({
           zIndex={21}
         >
           <CustomCardItem card={card} />
+        </PositionedSlot>
+      ))}
+
+      {/* Unlimited Custom Extra Live-Synced Windows (2nd Scoreboard, Radar, Standings, Multiplex, Lineups, Free Card) */}
+      {(effectiveState.extraWindows || []).map((win, idx) => (
+        <PositionedSlot
+          key={win.id}
+          visible={win.visible}
+          anchor={win.anchor}
+          offsetX={win.offsetX}
+          offsetY={win.offsetY}
+          scale={win.scale}
+          zIndex={23 + (idx % 6)}
+        >
+          <ExtraWindowRenderer win={win} baseState={effectiveState} />
         </PositionedSlot>
       ))}
 

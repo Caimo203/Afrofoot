@@ -2,5 +2,7 @@
   "name": "AfroFoot Régie Live",
   "description": "Régie broadcast sportif en direct et habillage graphique OBS / TikTok LIVE inspiré du football africain.",
   "requestFramePermissions": [],
-  "majorCapabilities": []
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }

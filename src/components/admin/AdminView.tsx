@@ -4,6 +4,7 @@ import {
   Copy,
   ExternalLink,
   FolderArchive,
+  Layers,
   LayoutGrid,
   ListOrdered,
   Maximize2,
@@ -25,8 +26,10 @@ import {
   ApiMatchSummary,
   fetchApiFootballFullMatch,
   fetchEspnFullMatch,
+  fetchEspnLeagueStandings,
   fetchTheSportsDbFullMatch,
   refreshMultiplexMatches,
+  StandingsGroupResult,
 } from '../../services/sportsApi';
 import {
   BroadcastAlert,
@@ -39,6 +42,7 @@ import {
 } from '../../types/broadcast';
 import { OverlayCanvas } from '../overlay/OverlayView';
 import { ApiSyncTab } from './ApiSyncTab';
+import { ExtraWindowsTab } from './ExtraWindowsTab';
 import { LayoutModulesTab } from './LayoutModulesTab';
 import { LineupsTab } from './LineupsTab';
 import { MatchControlTab } from './MatchControlTab';
@@ -74,6 +78,7 @@ type AdminSection =
   | 'lineups'
   | 'radar'
   | 'multiplex'
+  | 'windows'
   | 'layout'
   | 'standings'
   | 'sounds';
@@ -89,9 +94,10 @@ const NAV_ITEMS: {
   { id: 'lineups', label: '3. Compositions', icon: Users },
   { id: 'radar', label: '4. Radar 2D', icon: Radar },
   { id: 'multiplex', label: '5. Multiplex & Widgets', icon: Tv },
-  { id: 'layout', label: '6. Thèmes & Fenêtres', icon: Palette },
-  { id: 'standings', label: '7. Classement & News', icon: ListOrdered },
-  { id: 'sounds', label: '8. Sons & Effets', icon: Volume2 },
+  { id: 'windows', label: '6. Fenêtres + (Multi)', icon: Layers },
+  { id: 'layout', label: '7. Thèmes & Mise en page', icon: Palette },
+  { id: 'standings', label: '8. Classement & News', icon: ListOrdered },
+  { id: 'sounds', label: '9. Sons & Effets', icon: Volume2 },
 ];
 
 interface AdminViewProps {
@@ -132,7 +138,11 @@ export const AdminView: React.FC<AdminViewProps> = ({
     null
   );
   const [isSyncingNow, setIsSyncingNow] = useState(false);
+  const [isSyncingStandings, setIsSyncingStandings] = useState(false);
   const [isRefreshingMultiplex, setIsRefreshingMultiplex] = useState(false);
+  const [syncingWindowIds, setSyncingWindowIds] = useState<
+    Record<string, boolean>
+  >({});
   const [syncLog, setSyncLog] = useState<string[]>([]);
   const [customPublicOrigin, setCustomPublicOrigin] = useState<string>(() => {
     try {
@@ -1067,6 +1077,275 @@ export const AdminView: React.FC<AdminViewProps> = ({
     performLiveSync,
   ]);
 
+  // Live sync handler for a single user-created ExtraOverlayWindow
+  const handleSyncExtraWindow = useCallback(
+    async (winId: string) => {
+      const win = (stateRef.current.extraWindows || []).find(
+        (w) => w.id === winId
+      );
+      if (!win) return;
+
+      setSyncingWindowIds((prev) => ({ ...prev, [winId]: true }));
+      try {
+        if (
+          (win.kind === 'scoreboard' ||
+            win.kind === 'radar' ||
+            win.kind === 'lineups') &&
+          win.connectedFixtureId
+        ) {
+          const data = await fetchEspnFullMatch(
+            win.connectedFixtureId,
+            win.connectedLeagueSlug
+          );
+          const isFinished = data.period === 'Terminé';
+          const isPreMatch = data.period === 'Avant-match';
+          const isStopped =
+            isFinished || isPreMatch || data.period === 'Mi-temps';
+          const latestRadar = isStopped ? undefined : data.radarActions?.[0];
+
+          updateState((prev) => ({
+            ...prev,
+            extraWindows: (prev.extraWindows || []).map((w) => {
+              if (w.id !== winId) return w;
+              return {
+                ...w,
+                autoSync: isFinished ? false : w.autoSync,
+                lastSyncedAt: Date.now(),
+                kickoffIso: data.kickoffIso || w.kickoffIso,
+                homeScore: isPreMatch ? 0 : data.homeScore,
+                awayScore: isPreMatch ? 0 : data.awayScore,
+                period: data.period,
+                clockBaseSeconds: isPreMatch
+                  ? 0
+                  : data.elapsedSeconds > 0
+                  ? data.elapsedSeconds
+                  : w.clockBaseSeconds ?? 0,
+                clockRunning: data.isClockRunning,
+                clockStartedAt: data.isClockRunning ? Date.now() : null,
+                scorers: isPreMatch
+                  ? []
+                  : data.scorers.length > 0 ||
+                    (data.homeScore === 0 && data.awayScore === 0)
+                  ? data.scorers
+                  : w.scorers || [],
+                lineups: w.lineups
+                  ? {
+                      ...w.lineups,
+                      home:
+                        data.homeLineup &&
+                        (data.homeLineup.source === 'official' ||
+                          w.lineups.home.source !== 'official')
+                          ? data.homeLineup
+                          : w.lineups.home,
+                      away:
+                        data.awayLineup &&
+                        (data.awayLineup.source === 'official' ||
+                          w.lineups.away.source !== 'official')
+                          ? data.awayLineup
+                          : w.lineups.away,
+                    }
+                  : w.lineups,
+                radar: w.radar
+                  ? isStopped
+                    ? {
+                        ...w.radar,
+                        prevX: 50,
+                        prevY: 50,
+                        ballX: 50,
+                        ballY: 50,
+                        targetX: undefined,
+                        targetY: undefined,
+                        activeEvent: 'none',
+                        actionLabel: isFinished
+                          ? 'MATCH TERMINÉ'
+                          : isPreMatch
+                          ? 'AVANT-MATCH'
+                          : 'MI-TEMPS',
+                        playerName: undefined,
+                        minute: undefined,
+                        stats:
+                          isPreMatch || !data.radarStats
+                            ? w.radar.stats
+                            : data.radarStats,
+                        recentActions: isPreMatch ? [] : data.radarActions,
+                        updatedAt: Date.now(),
+                      }
+                    : {
+                        ...w.radar,
+                        prevX: w.radar.ballX,
+                        prevY: w.radar.ballY,
+                        ballX: latestRadar ? latestRadar.x : w.radar.ballX,
+                        ballY: latestRadar ? latestRadar.y : w.radar.ballY,
+                        targetX: latestRadar?.x2,
+                        targetY: latestRadar?.y2,
+                        activeTeam: latestRadar
+                          ? latestRadar.team
+                          : w.radar.activeTeam,
+                        activeEvent: latestRadar
+                          ? latestRadar.eventType
+                          : w.radar.activeEvent,
+                        actionLabel: latestRadar
+                          ? latestRadar.label
+                          : w.radar.actionLabel,
+                        playerName: latestRadar?.playerName,
+                        minute: latestRadar?.minute,
+                        lastActionId: latestRadar?.id || w.radar.lastActionId,
+                        stats: data.radarStats || w.radar.stats,
+                        recentActions:
+                          data.radarActions.length > 0
+                            ? data.radarActions
+                            : w.radar.recentActions,
+                        updatedAt: Date.now(),
+                      }
+                  : w.radar,
+              };
+            }),
+          }));
+        } else if (win.kind === 'standings' && win.connectedLeagueSlug) {
+          const st = await fetchEspnLeagueStandings(win.connectedLeagueSlug);
+          if (st.rows.length > 0) {
+            updateState((prev) => ({
+              ...prev,
+              extraWindows: (prev.extraWindows || []).map((w) =>
+                w.id === winId
+                  ? {
+                      ...w,
+                      standings: st.rows,
+                      lastSyncedAt: Date.now(),
+                    }
+                  : w
+              ),
+            }));
+          }
+        } else if (
+          win.kind === 'multiplex' &&
+          win.multiplex &&
+          win.multiplex.matches.length > 0
+        ) {
+          const fresh = await refreshMultiplexMatches(win.multiplex.matches);
+          updateState((prev) => ({
+            ...prev,
+            extraWindows: (prev.extraWindows || []).map((w) =>
+              w.id === winId && w.multiplex
+                ? {
+                    ...w,
+                    lastSyncedAt: Date.now(),
+                    multiplex: {
+                      ...w.multiplex,
+                      matches: fresh,
+                      lastSyncedAt: Date.now(),
+                    },
+                  }
+                : w
+            ),
+          }));
+        }
+      } catch {
+        // Silent fail on transient network error for secondary windows
+      } finally {
+        setSyncingWindowIds((prev) => {
+          const next = { ...prev };
+          delete next[winId];
+          return next;
+        });
+      }
+    },
+    [updateState]
+  );
+
+  const handleSyncAllExtraWindows = useCallback(async () => {
+    const wins = (stateRef.current.extraWindows || []).filter(
+      (w) =>
+        w.autoSync !== false &&
+        (Boolean(w.connectedFixtureId) ||
+          (w.kind === 'standings' && Boolean(w.connectedLeagueSlug)) ||
+          (w.kind === 'multiplex' && (w.multiplex?.matches.length || 0) > 0))
+    );
+    if (wins.length === 0) return;
+    await Promise.all(wins.map((w) => handleSyncExtraWindow(w.id)));
+  }, [handleSyncExtraWindow]);
+
+  // Automatic 10s live score refresh for all connected Extra Windows
+  const activeExtraSyncCount = (state.extraWindows || []).filter(
+    (w) =>
+      w.autoSync !== false &&
+      (Boolean(w.connectedFixtureId) ||
+        (w.kind === 'standings' && Boolean(w.connectedLeagueSlug)) ||
+        (w.kind === 'multiplex' && (w.multiplex?.matches.length || 0) > 0))
+  ).length;
+
+  useEffect(() => {
+    if (activeExtraSyncCount === 0) return;
+    const timer = window.setInterval(() => {
+      void handleSyncAllExtraWindows();
+    }, 10_000);
+    return () => window.clearInterval(timer);
+  }, [activeExtraSyncCount, handleSyncAllExtraWindows]);
+
+  // Live real-time sync for the main/original Standings module (championship presets)
+  const handleSyncMainStandings = useCallback(
+    async (
+      overrideSlug?: string,
+      overrideGroupIndex?: number,
+      overrideMaxRows?: number
+    ): Promise<StandingsGroupResult[]> => {
+      const current = stateRef.current;
+      const slug = overrideSlug || current.standingsLeagueSlug;
+      if (!slug) return [];
+      const groupIdx =
+        typeof overrideGroupIndex === 'number'
+          ? overrideGroupIndex
+          : current.standingsGroupIndex ?? 0;
+      const maxRows =
+        typeof overrideMaxRows === 'number'
+          ? overrideMaxRows
+          : current.standingsMaxRows ?? 8;
+
+      setIsSyncingStandings(true);
+      try {
+        const res = await fetchEspnLeagueStandings(
+          slug,
+          groupIdx,
+          maxRows > 0 ? maxRows : undefined
+        );
+        if (res.rows.length > 0) {
+          updateState((prev) => ({
+            ...prev,
+            standingsTitle: res.title,
+            standings: res.rows,
+            standingsLeagueSlug: slug,
+            standingsGroupIndex: res.activeGroupIndex,
+            standingsMaxRows: maxRows,
+            standingsAutoSync:
+              overrideSlug !== undefined
+                ? true
+                : prev.standingsAutoSync ?? true,
+            standingsLastSyncedAt: Date.now(),
+          }));
+        }
+        return res.groups;
+      } finally {
+        setIsSyncingStandings(false);
+      }
+    },
+    [updateState]
+  );
+
+  // Automatic 30s live refresh for the main Standings championship when enabled
+  useEffect(() => {
+    if (!state.standingsAutoSync || !state.standingsLeagueSlug) return;
+    const timer = window.setInterval(() => {
+      void handleSyncMainStandings();
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, [
+    state.standingsAutoSync,
+    state.standingsLeagueSlug,
+    state.standingsGroupIndex,
+    state.standingsMaxRows,
+    handleSyncMainStandings,
+  ]);
+
   // Automatic 15s live score refresh for tracked Multiplex other matches
   useEffect(() => {
     if (
@@ -1320,6 +1599,47 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 </button>
               );
             })}
+
+            {/* Quick Toggles for User-Created Extra Windows */}
+            {(state.extraWindows || []).length > 0 && (
+              <div className="pt-2 mt-2 border-t border-slate-800/80 space-y-1">
+                <div className="px-2 text-[10px] font-bold uppercase tracking-wider text-[#F59E0B]">
+                  Fenêtres + ({state.extraWindows.length})
+                </div>
+                {state.extraWindows.map((win) => (
+                  <button
+                    key={win.id}
+                    type="button"
+                    onClick={() =>
+                      updateState((prev) => ({
+                        ...prev,
+                        extraWindows: (prev.extraWindows || []).map((w) =>
+                          w.id === win.id ? { ...w, visible: !w.visible } : w
+                        ),
+                      }))
+                    }
+                    className="w-full flex items-center justify-between gap-1 px-2.5 py-1.5 rounded-md text-xs hover:bg-slate-800/70 transition-colors"
+                  >
+                    <span
+                      className={`truncate ${
+                        win.visible
+                          ? 'text-white font-semibold'
+                          : 'text-slate-400'
+                      }`}
+                    >
+                      {win.title}
+                    </span>
+                    <span
+                      className={`text-[11px] font-bold shrink-0 ${
+                        win.visible ? 'text-[#F59E0B]' : 'text-slate-500'
+                      }`}
+                    >
+                      {win.visible ? 'ON' : 'OFF'}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         </aside>
 
@@ -1371,11 +1691,25 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 isRefreshingMultiplex={isRefreshingMultiplex}
               />
             )}
+            {activeTab === 'windows' && (
+              <ExtraWindowsTab
+                state={state}
+                updateState={updateState}
+                onSyncExtraWindow={handleSyncExtraWindow}
+                onSyncAllExtraWindows={handleSyncAllExtraWindows}
+                syncingWindowIds={syncingWindowIds}
+              />
+            )}
             {activeTab === 'layout' && (
               <LayoutModulesTab state={state} updateState={updateState} />
             )}
             {activeTab === 'standings' && (
-              <StandingsTickerTab state={state} updateState={updateState} />
+              <StandingsTickerTab
+                state={state}
+                updateState={updateState}
+                onSyncMainStandings={handleSyncMainStandings}
+                isSyncingStandings={isSyncingStandings}
+              />
             )}
             {activeTab === 'api' && (
               <ApiSyncTab

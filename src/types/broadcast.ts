@@ -120,6 +120,8 @@ export interface RadarAction {
   timestamp: number;
 }
 
+export type RadarDisplayMode = 'hybrid' | 'possession_zone' | 'ball';
+
 export interface RadarState {
   ballX: number; // 0 to 100
   ballY: number; // 0 to 100
@@ -136,6 +138,8 @@ export interface RadarState {
   lastActionId?: string;
   autoSyncRadar: boolean;
   showStats: boolean;
+  displayMode?: RadarDisplayMode;
+  showBall?: boolean;
   stats: RadarMatchStats;
   recentActions: RadarAction[];
   updatedAt: number;
@@ -197,6 +201,76 @@ export interface CustomCard {
   anchor: AnchorPosition;
   offsetX: number;
   offsetY: number;
+}
+
+export type ExtraWindowKind =
+  | 'scoreboard'
+  | 'radar'
+  | 'standings'
+  | 'multiplex'
+  | 'lineups'
+  | 'note';
+
+export interface ExtraOverlayWindow {
+  id: string;
+  kind: ExtraWindowKind;
+  title: string;
+  visible: boolean;
+  scale: number; // 50 to 150
+  anchor: AnchorPosition;
+  offsetX: number; // -400 to 400
+  offsetY: number; // -400 to 400
+  accentColor?: string;
+  surfaceOpacity?: number; // 65 to 100
+
+  // Real-time live sync metadata (optional)
+  connectedFixtureId?: string;
+  connectedLeagueSlug?: string;
+  connectedLabel?: string;
+  autoSync?: boolean;
+  lastSyncedAt?: number;
+
+  // Match payload (scoreboard / radar / lineups)
+  competitionName?: string;
+  matchStage?: string;
+  kickoffIso?: string;
+  homeTeam?: TeamProfile;
+  awayTeam?: TeamProfile;
+  homeScore?: number;
+  awayScore?: number;
+  homePenalties?: number;
+  awayPenalties?: number;
+  period?: MatchPeriod;
+  addedTime?: number;
+  clockRunning?: boolean;
+  clockBaseSeconds?: number;
+  clockStartedAt?: number | null;
+  showScorers?: boolean;
+  scorers?: Scorer[];
+
+  // Radar payload
+  radar?: RadarState;
+
+  // Lineups payload
+  lineups?: {
+    home: TeamLineup;
+    away: TeamLineup;
+    portraitTeam: 'home' | 'away';
+    autoSwitchEnabled: boolean;
+    autoSwitchSeconds: number;
+  };
+
+  // Standings payload
+  standingsTitle?: string;
+  standings?: StandingRow[];
+
+  // Multiplex payload
+  multiplex?: MultiplexConfig;
+
+  // Custom free note / stat highlight payload
+  noteBadge?: string;
+  noteValue?: string;
+  noteBody?: string;
 }
 
 export type BroadcastThemePresetId =
@@ -428,6 +502,11 @@ export interface BroadcastState {
 
   standingsTitle: string;
   standings: StandingRow[];
+  standingsLeagueSlug?: string;
+  standingsGroupIndex?: number;
+  standingsMaxRows?: number;
+  standingsAutoSync?: boolean;
+  standingsLastSyncedAt?: number;
 
   multiplex: MultiplexConfig;
   liveWidget: LiveWidgetConfig;
@@ -444,6 +523,7 @@ export interface BroadcastState {
     portrait: Record<ModuleId, ModuleLayout>;
   };
   customCards: CustomCard[];
+  extraWindows: ExtraOverlayWindow[];
 
   activeAlert: BroadcastAlert | null;
 

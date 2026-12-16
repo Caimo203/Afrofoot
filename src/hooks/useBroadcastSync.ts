@@ -216,6 +216,8 @@ export function createInitialBroadcastState(): BroadcastState {
       actionLabel: 'POSSESSION',
       autoSyncRadar: true,
       showStats: true,
+      displayMode: 'hybrid',
+      showBall: true,
       stats: {
         homePossession: 50,
         awayPossession: 50,
@@ -353,6 +355,7 @@ export function createInitialBroadcastState(): BroadcastState {
         offsetY: -66,
       },
     ],
+    extraWindows: [],
 
     activeAlert: null,
 
@@ -437,6 +440,8 @@ export function normalizeBroadcastState(
         }
       : {}),
     showStats: raw.radar?.showStats ?? true,
+    displayMode: raw.radar?.displayMode || 'hybrid',
+    showBall: raw.radar?.showBall ?? true,
     stats: {
       ...fallback.radar.stats,
       ...(raw.radar?.stats || {}),
@@ -478,6 +483,7 @@ export function normalizeBroadcastState(
           : fallback.liveWidget.pollOptions,
     },
     radar: cleanedRadar,
+    extraWindows: Array.isArray(raw.extraWindows) ? raw.extraWindows : [],
     soundSettings: {
       ...fallback.soundSettings,
       ...(raw.soundSettings || {}),

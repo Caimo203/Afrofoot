@@ -83,6 +83,29 @@ export const ESPN_LEAGUE_PRESETS: { slug: string; label: string }[] = [
   { slug: 'ger.1', label: 'Bundesliga' },
 ];
 
+export const ESPN_STANDINGS_PRESETS: {
+  slug: string;
+  label: string;
+  shortLabel: string;
+  region: 'europe' | 'africa' | 'world';
+}[] = [
+  { slug: 'fra.1', label: 'Ligue 1 (France)', shortLabel: 'Ligue 1', region: 'europe' },
+  { slug: 'eng.1', label: 'Premier League (Angleterre)', shortLabel: 'Premier League', region: 'europe' },
+  { slug: 'esp.1', label: 'La Liga (Espagne)', shortLabel: 'La Liga', region: 'europe' },
+  { slug: 'ita.1', label: 'Serie A (Italie)', shortLabel: 'Serie A', region: 'europe' },
+  { slug: 'ger.1', label: 'Bundesliga (Allemagne)', shortLabel: 'Bundesliga', region: 'europe' },
+  { slug: 'uefa.champions', label: 'Ligue des Champions UEFA', shortLabel: 'LDC UEFA', region: 'europe' },
+  { slug: 'uefa.europa', label: 'Ligue Europa UEFA', shortLabel: 'Europa League', region: 'europe' },
+  { slug: 'uefa.europa.conf', label: 'Ligue Conférence UEFA', shortLabel: 'Conférence', region: 'europe' },
+  { slug: 'caf.nations', label: 'CAN / Coupe d’Afrique', shortLabel: 'CAN Afrique', region: 'africa' },
+  { slug: 'por.1', label: 'Liga Portugal', shortLabel: 'Liga Portugal', region: 'europe' },
+  { slug: 'ned.1', label: 'Eredivisie (Pays-Bas)', shortLabel: 'Eredivisie', region: 'europe' },
+  { slug: 'tur.1', label: 'Süper Lig (Turquie)', shortLabel: 'Süper Lig', region: 'europe' },
+  { slug: 'fra.2', label: 'Ligue 2 (France)', shortLabel: 'Ligue 2', region: 'europe' },
+  { slug: 'ksa.1', label: 'Saudi Pro League', shortLabel: 'Saudi Pro', region: 'world' },
+  { slug: 'usa.1', label: 'MLS (États-Unis)', shortLabel: 'MLS', region: 'world' },
+];
+
 function makeCode(name: string): string {
   const clean = name
     .normalize('NFD')
@@ -1856,3 +1879,92 @@ export async function fetchApiFootballFullMatch(
     })),
   };
 }
+
+export interface StandingsGroupResult {
+  index: number;
+  name: string;
+  rows: StandingRow[];
+}
+
+export interface LeagueStandingsResult {
+  leagueSlug: string;
+  title: string;
+  rows: StandingRow[];
+  groups: StandingsGroupResult[];
+  activeGroupIndex: number;
+}
+
+/**
+ * Fetch real live standings directly for any ESPN league slug (supports multi-group competitions like CAN / UCL).
+ */
+export async function fetchEspnLeagueStandings(
+  leagueSlug: string,
+  groupIndex = 0,
+  maxRows?: number
+): Promise<LeagueStandingsResult> {
+  const cleanSlug = leagueSlug && leagueSlug !== 'all' ? leagueSlug : 'fra.1';
+  const preset =
+    ESPN_STANDINGS_PRESETS.find((p) => p.slug === cleanSlug) ||
+    ESPN_LEAGUE_PRESETS.find((p) => p.slug === cleanSlug);
+  const presetLabel = preset?.label || cleanSlug;
+
+  const res = await fetch(
+    `https://site.api.espn.com/apis/v2/sports/soccer/${encodeURIComponent(
+      cleanSlug
+    )}/standings`
+  );
+  if (!res.ok) {
+    throw new Error(`Classement ESPN indisponible (${res.status})`);
+  }
+  const stJson = await res.json();
+  const children: Record<string, any>[] = Array.isArray(stJson?.children)
+    ? stJson.children
+    : [];
+
+  const groups: StandingsGroupResult[] = [];
+  if (children.length > 0) {
+    children.forEach((child, idx) => {
+      const entries = child?.standings?.entries;
+      if (Array.isArray(entries) && entries.length > 0) {
+        groups.push({
+          index: idx,
+          name: String(child.name || child.abbreviation || `Groupe ${idx + 1}`),
+          rows: parseEspnStandingsEntries(entries),
+        });
+      }
+    });
+  } else if (Array.isArray(stJson?.standings?.entries)) {
+    groups.push({
+      index: 0,
+      name: String(stJson?.name || presetLabel),
+      rows: parseEspnStandingsEntries(stJson.standings.entries),
+    });
+  }
+
+  const safeIdx =
+    groups.length > 0
+      ? Math.max(0, Math.min(groups.length - 1, groupIndex))
+      : 0;
+  const activeGroup = groups[safeIdx];
+  const allRows = activeGroup?.rows || [];
+  const rows =
+    typeof maxRows === 'number' && maxRows > 0
+      ? allRows.slice(0, maxRows)
+      : allRows;
+
+  const baseLeagueTitle = String(stJson?.name || presetLabel).toUpperCase();
+  const title =
+    groups.length > 1 && activeGroup?.name
+      ? `${baseLeagueTitle} — ${activeGroup.name.toUpperCase()}`
+      : baseLeagueTitle;
+
+  return {
+    leagueSlug: cleanSlug,
+    title,
+    rows,
+    groups,
+    activeGroupIndex: safeIdx,
+  };
+}
+
+

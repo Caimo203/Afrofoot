@@ -64,10 +64,18 @@ export const StandingsModule: React.FC<StandingsModuleProps> = ({ state }) => {
                 </td>
                 <td className="py-1.5 px-1">
                   <div className="flex items-center gap-2 min-w-0">
-                    <span
-                      className="w-2 h-4 rounded-xs shrink-0"
-                      style={{ backgroundColor: row.teamColor || '#14833B' }}
-                    />
+                    {row.logoUrl ? (
+                      <img
+                        src={row.logoUrl}
+                        alt=""
+                        className="w-4 h-4 object-contain shrink-0"
+                      />
+                    ) : (
+                      <span
+                        className="w-2 h-4 rounded-xs shrink-0"
+                        style={{ backgroundColor: row.teamColor || '#14833B' }}
+                      />
+                    )}
                     <span className="font-bold text-white truncate">
                       {row.teamName}
                     </span>

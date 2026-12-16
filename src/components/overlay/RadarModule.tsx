@@ -101,77 +101,30 @@ export const RadarModule: React.FC<RadarModuleProps> = ({ state }) => {
     radar.updatedAt,
   ]);
 
-  // Dynamic FotMob-style live possession buildup — ONLY while match is actively being played!
-  useEffect(() => {
-    if (!radar.autoSyncRadar || isMatchPausedOrEnded || isPenalties) return;
+  // Coherent display mode & ball toggle (no random synthetic ball jitter)
+  const displayMode = radar.displayMode || 'hybrid';
+  const showBall =
+    !isMatchPausedOrEnded &&
+    displayMode !== 'possession_zone' &&
+    radar.showBall !== false;
+  const showZoneLayer = !isMatchPausedOrEnded && displayMode !== 'ball';
 
-    const isConcreteEvent =
-      radar.activeEvent === 'corner' ||
-      radar.activeEvent === 'shot_on_target' ||
-      radar.activeEvent === 'shot_off_target' ||
-      radar.activeEvent === 'shot_blocked' ||
-      radar.activeEvent === 'goal' ||
-      radar.activeEvent === 'save' ||
-      radar.activeEvent === 'free_kick' ||
-      radar.activeEvent === 'foul' ||
-      radar.activeEvent === 'offside' ||
-      radar.activeEvent === 'goal_kick';
+  const stats = radar.stats;
+  const homePoss = Math.max(0, Math.min(100, Math.round(stats.homePossession)));
+  const awayPoss = Math.max(0, Math.min(100, Math.round(stats.awayPossession)));
 
-    let step = 0;
-    let intervalId: number | null = null;
-
-    const startOpenPlayMotion = () => {
-      intervalId = window.setInterval(() => {
-        step += 1;
-        const dir = isHomeAttacking ? 1 : -1;
-        const cycle = step % 5;
-        const baseX = Math.max(16, Math.min(84, radar.ballX));
-        const baseY = Math.max(18, Math.min(82, radar.ballY));
-
-        const offsets: [number, number][] = [
-          [dir * 6, -11],
-          [dir * 12, 7],
-          [dir * 8, 14],
-          [dir * 15, -4],
-          [dir * 3, 2],
-        ];
-        const [ox, oy] = offsets[cycle];
-        const nx = Math.max(
-          10,
-          Math.min(90, baseX + ox + Math.sin(step * 1.7) * 3)
-        );
-        const ny = Math.max(
-          12,
-          Math.min(88, baseY + oy + Math.cos(step * 1.3) * 4)
-        );
-        const nextPt = {
-          x: Math.round(nx * 10) / 10,
-          y: Math.round(ny * 10) / 10,
-        };
-        setLivePos(nextPt);
-        setTrail((prev) => [...prev.slice(-3), nextPt]);
-      }, 1150);
-    };
-
-    const delayTimer = window.setTimeout(
-      startOpenPlayMotion,
-      isConcreteEvent ? 3600 : 800
-    );
-
-    return () => {
-      window.clearTimeout(delayTimer);
-      if (intervalId !== null) window.clearInterval(intervalId);
-    };
-  }, [
-    radar.autoSyncRadar,
-    isMatchPausedOrEnded,
-    isPenalties,
-    radar.ballX,
-    radar.ballY,
-    radar.activeEvent,
-    radar.updatedAt,
-    isHomeAttacking,
-  ]);
+  // Active team for territorial possession display: uses real active event team when fresh,
+  // or falls back to the team with dominant possession % if no recent event.
+  const dominantPossTeam: 'home' | 'away' =
+    showActiveEventDetails ||
+    (radar.activeEvent === 'possession' && isActionFresh)
+      ? radar.activeTeam
+      : homePoss >= awayPoss
+      ? 'home'
+      : 'away';
+  const zoneTeamObj = dominantPossTeam === 'home' ? homeTeam : awayTeam;
+  const zoneIsHome = dominantPossTeam === 'home';
+  const zonePossPct = zoneIsHome ? homePoss : awayPoss;
 
   // Phase-aware header title & subtitle (auto-clears stale action/player info after expiry!)
   const headerTitle = isFinished
@@ -184,6 +137,8 @@ export const RadarModule: React.FC<RadarModuleProps> = ({ state }) => {
     ? 'TIRS AU BUT'
     : showActiveEventDetails
     ? radar.actionLabel || RADAR_EVENT_LABELS[radar.activeEvent] || 'JEU EN COURS'
+    : !showBall
+    ? `POSSESSION · ${zoneTeamObj.code}`
     : radar.activeEvent === 'possession' && radar.actionLabel && isActionFresh
     ? radar.actionLabel
     : 'JEU EN COURS';
@@ -196,6 +151,8 @@ export const RadarModule: React.FC<RadarModuleProps> = ({ state }) => {
     ? `${homeTeam.name} vs ${awayTeam.name}`
     : showActiveEventDetails
     ? radar.playerName || radar.actionDetail
+    : !showBall
+    ? `${zoneTeamObj.name} (${zonePossPct}% possession)`
     : undefined;
 
   const isHighDanger =
@@ -207,7 +164,14 @@ export const RadarModule: React.FC<RadarModuleProps> = ({ state }) => {
       radar.activeEvent === 'goal' ||
       radar.activeEvent === 'save');
 
+  const isSetPieceWarning =
+    showActiveEventDetails &&
+    (radar.activeEvent === 'free_kick' ||
+      radar.activeEvent === 'foul' ||
+      radar.activeEvent === 'offside');
+
   const hasTarget =
+    showBall &&
     showActiveEventDetails &&
     typeof radar.targetX === 'number' &&
     typeof radar.targetY === 'number';
@@ -219,10 +183,6 @@ export const RadarModule: React.FC<RadarModuleProps> = ({ state }) => {
   const ballSvgY = toSvgY(livePos.y);
   const targetSvgX = hasTarget ? toSvgX(radar.targetX as number) : ballSvgX;
   const targetSvgY = hasTarget ? toSvgY(radar.targetY as number) : ballSvgY;
-
-  const stats = radar.stats;
-  const homePoss = Math.max(0, Math.min(100, Math.round(stats.homePossession)));
-  const awayPoss = Math.max(0, Math.min(100, Math.round(stats.awayPossession)));
 
   const hasMeaningfulStats =
     stats.homeCorners > 0 ||
@@ -304,7 +264,12 @@ export const RadarModule: React.FC<RadarModuleProps> = ({ state }) => {
         style={{ background: headerBackground }}
       >
         <div className="flex items-center gap-2 min-w-0">
-          {!isMatchPausedOrEnded && <TeamEmblem team={activeTeamObj} size={24} />}
+          {!isMatchPausedOrEnded && (
+            <TeamEmblem
+              team={showActiveEventDetails ? activeTeamObj : zoneTeamObj}
+              size={24}
+            />
+          )}
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
               <span className="font-broadcast text-[15px] font-black uppercase tracking-wider text-white truncate leading-none broadcast-shadow">
@@ -340,10 +305,12 @@ export const RadarModule: React.FC<RadarModuleProps> = ({ state }) => {
           ) : (
             <>
               <span className="font-broadcast text-xs font-extrabold uppercase tracking-widest text-[#F59E0B]">
-                {activeTeamObj.code}
+                {(showActiveEventDetails ? activeTeamObj : zoneTeamObj).code}
               </span>
               <div className="text-[9px] font-bold uppercase text-slate-300 leading-none">
-                {isHomeAttacking ? 'ATT →' : '← ATT'}
+                {(showActiveEventDetails ? isHomeAttacking : zoneIsHome)
+                  ? 'ATT →'
+                  : '← ATT'}
               </div>
             </>
           )}
@@ -360,27 +327,33 @@ export const RadarModule: React.FC<RadarModuleProps> = ({ state }) => {
           <defs>
             <linearGradient
               id={`atk-${gradId}`}
-              x1={isHomeAttacking ? '0%' : '100%'}
+              x1={(showActiveEventDetails ? isHomeAttacking : zoneIsHome) ? '0%' : '100%'}
               y1="0%"
-              x2={isHomeAttacking ? '100%' : '0%'}
+              x2={(showActiveEventDetails ? isHomeAttacking : zoneIsHome) ? '100%' : '0%'}
               y2="0%"
             >
               <stop
                 offset="0%"
-                stopColor={activeTeamObj.primaryColor}
-                stopOpacity="0"
+                stopColor={(showActiveEventDetails ? activeTeamObj : zoneTeamObj).primaryColor}
+                stopOpacity="0.06"
               />
               <stop
                 offset="100%"
-                stopColor={activeTeamObj.primaryColor}
-                stopOpacity="0.58"
+                stopColor={(showActiveEventDetails ? activeTeamObj : zoneTeamObj).primaryColor}
+                stopOpacity={isHighDanger ? '0.68' : '0.42'}
               />
             </linearGradient>
             <radialGradient id={`danger-${gradId}`} cx="50%" cy="50%" r="50%">
               <stop
                 offset="0%"
-                stopColor={radar.activeEvent === 'goal' ? '#16A34A' : '#DC2626'}
-                stopOpacity="0.55"
+                stopColor={
+                  radar.activeEvent === 'goal'
+                    ? '#16A34A'
+                    : isSetPieceWarning
+                    ? '#F59E0B'
+                    : '#DC2626'
+                }
+                stopOpacity="0.58"
               />
               <stop offset="100%" stopColor="#DC2626" stopOpacity="0" />
             </radialGradient>
@@ -398,12 +371,24 @@ export const RadarModule: React.FC<RadarModuleProps> = ({ state }) => {
             />
           ))}
 
-          {/* Directional Attacking Momentum Wave (only while match is live) */}
-          {!isMatchPausedOrEnded && showActiveEventDetails && (
+          {/* Coherent Territorial Possession / Attacking Zone Wave */}
+          {showZoneLayer && (
             <rect
-              x={isHomeAttacking ? 80 : 4}
+              x={
+                showActiveEventDetails
+                  ? isHomeAttacking
+                    ? 72
+                    : 4
+                  : zoneIsHome
+                  ? 42
+                  : 4
+              }
               y="4"
-              width="76"
+              width={
+                showActiveEventDetails
+                  ? 84
+                  : Math.max(58, Math.min(110, Math.round(52 + zonePossPct * 0.65)))
+              }
               height="92"
               fill={`url(#atk-${gradId})`}
             />
@@ -416,6 +401,17 @@ export const RadarModule: React.FC<RadarModuleProps> = ({ state }) => {
               cy="50"
               rx="22"
               ry="34"
+              fill={`url(#danger-${gradId})`}
+            />
+          )}
+
+          {/* Set-piece / Foul / Offside Zone Highlight */}
+          {isSetPieceWarning && (
+            <ellipse
+              cx={ballSvgX}
+              cy={ballSvgY}
+              rx="16"
+              ry="16"
               fill={`url(#danger-${gradId})`}
             />
           )}
@@ -433,17 +429,18 @@ export const RadarModule: React.FC<RadarModuleProps> = ({ state }) => {
             />
           )}
 
-          {/* Directional Attacking Chevrons */}
-          {isHighDanger && radar.activeEvent !== 'corner' && (
+          {/* Directional Attacking / Possession Chevrons */}
+          {((isHighDanger && radar.activeEvent !== 'corner') ||
+            (!showBall && showZoneLayer)) && (
             <g
-              stroke="#F59E0B"
-              strokeWidth="1.5"
+              stroke={isHighDanger ? '#F59E0B' : 'rgba(255,255,255,0.55)'}
+              strokeWidth={isHighDanger ? '1.6' : '1.3'}
               fill="none"
-              strokeOpacity="0.72"
+              strokeOpacity={isHighDanger ? '0.82' : '0.52'}
               strokeLinecap="round"
               strokeLinejoin="round"
             >
-              {isHomeAttacking ? (
+              {(showActiveEventDetails ? isHomeAttacking : zoneIsHome) ? (
                 <>
                   <polyline points="90,38 99,50 90,62" />
                   <polyline points="103,38 112,50 103,62" />
@@ -553,8 +550,8 @@ export const RadarModule: React.FC<RadarModuleProps> = ({ state }) => {
             }
           />
 
-          {/* Dynamic Multi-Pass Ball Trail (only while match is actively running) */}
-          {!isMatchPausedOrEnded &&
+          {/* Dynamic Multi-Pass Ball Trail (only when ball is shown and match is live) */}
+          {showBall &&
             trail.length >= 2 &&
             trail.slice(0, -1).map((pt, i) => {
               const next = trail[i + 1];
@@ -627,8 +624,8 @@ export const RadarModule: React.FC<RadarModuleProps> = ({ state }) => {
           </div>
         )}
 
-        {/* Smart On-Pitch Live Event Callout — auto-fades out cleanly when action expires */}
-        {showActiveEventDetails && (
+        {/* Smart On-Pitch Live Event Callout (when ball is shown) */}
+        {showBall && showActiveEventDetails && (
           <div
             className={`pointer-events-none absolute top-2 ${
               calloutOnLeft ? 'left-2' : 'right-2'
@@ -647,6 +644,42 @@ export const RadarModule: React.FC<RadarModuleProps> = ({ state }) => {
           </div>
         )}
 
+        {/* Possession & Attack Zone Broadcast Banner (when ball is hidden / Possession Zone mode) */}
+        {!isMatchPausedOrEnded && !showBall && (
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center px-3">
+            <div
+              className="flex items-center gap-2.5 px-3.5 py-2 rounded-lg bg-[#0F172A]/88 border shadow-xl max-w-[90%]"
+              style={{
+                borderColor: isHighDanger
+                  ? '#DC2626'
+                  : (showActiveEventDetails ? activeTeamObj : zoneTeamObj)
+                      .primaryColor,
+              }}
+            >
+              <TeamEmblem
+                team={showActiveEventDetails ? activeTeamObj : zoneTeamObj}
+                size={26}
+              />
+              <div className="min-w-0">
+                <div className="font-broadcast text-[14px] font-black uppercase tracking-wider text-white leading-none truncate">
+                  {showActiveEventDetails
+                    ? `${headerTitle} · ${activeTeamObj.code}`
+                    : `POSSESSION · ${zoneTeamObj.name}`}
+                </div>
+                <div className="mt-0.5 text-[10px] font-bold text-[#FDE68A] truncate">
+                  {showActiveEventDetails
+                    ? radar.playerName ||
+                      radar.actionDetail ||
+                      `${activeTeamObj.name} ${isHomeAttacking ? '→' : '←'}`
+                    : `${zonePossPct}% possession · ${
+                        zoneIsHome ? 'Vers la droite →' : '← Vers la gauche'
+                      }`}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Team Side Markers */}
         <div className="absolute left-2 bottom-1.5 text-[10px] font-broadcast font-black uppercase tracking-wider text-white/95 bg-black/65 px-1.5 py-0.5 rounded">
           {homeTeam.code}
@@ -655,8 +688,8 @@ export const RadarModule: React.FC<RadarModuleProps> = ({ state }) => {
           {awayTeam.code}
         </div>
 
-        {/* Live Ball (hidden under status overlay when match is paused/ended) */}
-        {!isMatchPausedOrEnded && (
+        {/* Live Ball (event-driven only; hidden when user disables ball or chooses Possession Zone mode) */}
+        {showBall && (
           <div
             className="absolute top-0 left-0 pointer-events-none transition-transform duration-500 ease-out"
             style={{

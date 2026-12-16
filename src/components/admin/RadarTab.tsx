@@ -14,6 +14,7 @@ import {
 import {
   BroadcastState,
   RadarAction,
+  RadarDisplayMode,
   RadarEventType,
   RadarMatchStats,
   SoundActionId,
@@ -197,13 +198,16 @@ export const RadarTab: React.FC<RadarTabProps> = ({
     }));
   };
 
-  const setEvent = (eventType: RadarEventType) => {
+  const triggerTeamEvent = (
+    team: 'home' | 'away',
+    eventType: RadarEventType
+  ) => {
     updateState((prev) => {
-      let nextX = prev.radar.ballX;
-      let nextY = prev.radar.ballY;
+      const isHome = team === 'home';
+      let nextX = isHome ? 64 : 36;
+      let nextY = 50;
       let targetX: number | undefined;
       let targetY: number | undefined;
-      const isHome = prev.radar.activeTeam === 'home';
 
       if (eventType === 'corner') {
         nextX = isHome ? 96 : 4;
@@ -227,7 +231,20 @@ export const RadarTab: React.FC<RadarTabProps> = ({
         nextY = 48;
         targetX = isHome ? 90 : 10;
         targetY = 50;
+      } else if (eventType === 'free_kick' || eventType === 'foul') {
+        nextX = isHome ? 68 : 32;
+        nextY = 42;
+      } else if (eventType === 'offside') {
+        nextX = isHome ? 76 : 24;
+        nextY = 55;
       }
+
+      const label =
+        eventType === 'possession'
+          ? `POSSESSION · ${
+              isHome ? prev.homeTeam.code : prev.awayTeam.code
+            }`
+          : RADAR_EVENT_LABELS[eventType];
 
       return {
         ...prev,
@@ -239,8 +256,9 @@ export const RadarTab: React.FC<RadarTabProps> = ({
           ballY: nextY,
           targetX,
           targetY,
+          activeTeam: team,
           activeEvent: eventType,
-          actionLabel: RADAR_EVENT_LABELS[eventType],
+          actionLabel: label,
           playerName: undefined,
           minute: undefined,
           updatedAt: Date.now(),
@@ -251,6 +269,10 @@ export const RadarTab: React.FC<RadarTabProps> = ({
     if (snd) {
       onTriggerSound(snd);
     }
+  };
+
+  const setEvent = (eventType: RadarEventType) => {
+    triggerTeamEvent(state.radar.activeTeam, eventType);
   };
 
   const applyRealAction = (action: RadarAction) => {
@@ -478,6 +500,142 @@ export const RadarTab: React.FC<RadarTabProps> = ({
             )}
           </div>
         )}
+      </div>
+
+      {/* Mode d'affichage du Radar : Zones Possession / Attaque Dangereuse & Affichage du Ballon */}
+      <div className="p-4 rounded-xl bg-slate-900/90 border border-slate-800 space-y-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-bold text-white">
+              Mode d’affichage du Radar &amp; Ballon
+            </h3>
+            <p className="text-[11px] text-slate-400">
+              Le ballon ne bouge plus au hasard : uniquement sur les vraies actions. Vous pouvez aussi le masquer pour afficher les zones de possession et d’attaque dangereuse.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              updateState((p) => {
+                const currentlyShown =
+                  p.radar.showBall !== false &&
+                  p.radar.displayMode !== 'possession_zone';
+                return {
+                  ...p,
+                  radar: {
+                    ...p.radar,
+                    showBall: !currentlyShown,
+                    displayMode: !currentlyShown
+                      ? p.radar.displayMode === 'possession_zone'
+                        ? 'hybrid'
+                        : p.radar.displayMode || 'hybrid'
+                      : 'possession_zone',
+                    updatedAt: Date.now(),
+                  },
+                };
+              })
+            }
+            className={`px-3 py-1.5 rounded-lg text-xs font-extrabold transition-colors whitespace-nowrap shrink-0 ${
+              state.radar.showBall !== false &&
+              state.radar.displayMode !== 'possession_zone'
+                ? 'bg-[#064E3B] text-[#FDE68A] border border-[#F59E0B]/50'
+                : 'bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700'
+            }`}
+          >
+            {state.radar.showBall !== false &&
+            state.radar.displayMode !== 'possession_zone'
+              ? 'Ballon : AFFICHÉ (Cliquer pour enlever)'
+              : 'Ballon : MASQUÉ (Mode Possession / Attaque)'}
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          {(
+            [
+              {
+                id: 'possession_zone' as RadarDisplayMode,
+                title: 'Zones Possession & Attaque',
+                desc: 'Sans ballon — affiche l’équipe en possession et la zone d’attaque',
+              },
+              {
+                id: 'hybrid' as RadarDisplayMode,
+                title: 'Hybride (Zones + Ballon)',
+                desc: 'Zones territoriales + ballon positionné sur les vraies actions',
+              },
+              {
+                id: 'ball' as RadarDisplayMode,
+                title: 'Ballon seul (Événements)',
+                desc: 'Terrain épuré avec point ballon uniquement sur actions réelles',
+              },
+            ] as const
+          ).map((mode) => {
+            const active = (state.radar.displayMode || 'hybrid') === mode.id;
+            return (
+              <button
+                key={mode.id}
+                type="button"
+                onClick={() =>
+                  updateState((p) => ({
+                    ...p,
+                    radar: {
+                      ...p.radar,
+                      displayMode: mode.id,
+                      showBall: mode.id !== 'possession_zone',
+                      updatedAt: Date.now(),
+                    },
+                  }))
+                }
+                className={`p-2.5 rounded-lg border text-left transition-colors ${
+                  active
+                    ? 'bg-[#064E3B]/55 border-[#F59E0B] text-white'
+                    : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
+                }`}
+              >
+                <div className="text-xs font-extrabold">{mode.title}</div>
+                <div className="text-[10px] text-slate-400 mt-0.5 leading-snug">
+                  {mode.desc}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* 1-Click Direct Team Possession / Dangerous Attack Trigger Bar */}
+        <div className="pt-2 border-t border-slate-800 space-y-2">
+          <div className="text-[11px] font-bold text-slate-300">
+            Commandes directes : Équipe en possession &amp; Attaque dangereuse (1 clic)
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <button
+              type="button"
+              onClick={() => triggerTeamEvent('home', 'possession')}
+              className="px-2.5 py-2 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-700 text-xs font-bold text-white truncate"
+            >
+              Possession {state.homeTeam.code} →
+            </button>
+            <button
+              type="button"
+              onClick={() => triggerTeamEvent('home', 'dangerous_attack')}
+              className="px-2.5 py-2 rounded-lg bg-red-950/50 hover:bg-red-900/60 border border-red-500/40 text-xs font-extrabold text-red-200 truncate"
+            >
+              Attaque Dang. {state.homeTeam.code}
+            </button>
+            <button
+              type="button"
+              onClick={() => triggerTeamEvent('away', 'possession')}
+              className="px-2.5 py-2 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-700 text-xs font-bold text-white truncate"
+            >
+              ← Possession {state.awayTeam.code}
+            </button>
+            <button
+              type="button"
+              onClick={() => triggerTeamEvent('away', 'dangerous_attack')}
+              className="px-2.5 py-2 rounded-lg bg-red-950/50 hover:bg-red-900/60 border border-red-500/40 text-xs font-extrabold text-red-200 truncate"
+            >
+              Attaque Dang. {state.awayTeam.code}
+            </button>
+          </div>
+        </div>
       </div>
 
       {/* Live Match Stats (Possession, Corners, Shots, On Target, Fouls, Offsides) */}
