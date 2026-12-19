@@ -3,17 +3,18 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { createServer as createViteServer } from 'vite';
 import {
   connectEspnMatchOnServer,
-  ManagedRoom,
   startAutonomousSyncScheduler,
-  SyncEngineCallbacks,
-  SyncHealth,
   syncRoomExtraWindows,
   syncRoomMainMatch,
   syncRoomMultiplex,
   syncRoomStandings,
+} from './server/liveSyncEngine.ts';
+import type {
+  ManagedRoom,
+  SyncEngineCallbacks,
+  SyncHealth,
 } from './server/liveSyncEngine.ts';
 import type { BroadcastState } from './src/types/broadcast.ts';
 
@@ -680,6 +681,7 @@ async function startServer() {
   process.on('SIGTERM', () => clearInterval(schedulerTimer));
 
   if (!IS_PROD) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
