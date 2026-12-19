@@ -12,7 +12,6 @@ import {
   BroadcastAlert,
   BroadcastScene,
   BroadcastState,
-  MatchPeriod,
   ModuleId,
   ModuleLayout,
   OverlayOrientation,
@@ -20,6 +19,45 @@ import {
   SceneItemLayout,
   SoundActionId,
 } from '../types/broadcast';
+
+import {
+  BroadcastClockDisplay,
+  ClockSyncResult,
+  computeElapsedSeconds,
+  formatBroadcastClock,
+  formatMatchClock,
+  reconcileSyncedClock,
+} from '../utils/clockAndPeriod';
+
+export type { BroadcastClockDisplay, ClockSyncResult };
+export {
+  computeElapsedSeconds,
+  formatBroadcastClock,
+  formatMatchClock,
+  reconcileSyncedClock,
+};
+
+export interface SyncHealth {
+  mode: 'server-auto' | 'manual' | 'stopped';
+  isSyncing: boolean;
+  lastAttemptAt: number | null;
+  lastOkAt: number | null;
+  lastChangeAt: number | null;
+  consecutiveErrors: number;
+  lastError: string | null;
+  nextSyncInMs: number | null;
+}
+
+const DEFAULT_SYNC_HEALTH: SyncHealth = {
+  mode: 'manual',
+  isSyncing: false,
+  lastAttemptAt: null,
+  lastOkAt: null,
+  lastChangeAt: null,
+  consecutiveErrors: 0,
+  lastError: null,
+  nextSyncInMs: null,
+};
 
 const STATE_STORAGE_KEY = 'afrofoot_regie_state_v1';
 const PROFILES_STORAGE_KEY = 'afrofoot_regie_profiles_v1';
@@ -545,10 +583,34 @@ export function normalizeBroadcastState(
       ? raw.activeSceneId
       : normalizedScenes[0].id;
 
+  const rawPeriod = raw.period || fallback.period;
+  const isPrePhase = rawPeriod === 'Avant-match';
+  const isHalfPhase = rawPeriod === 'Mi-temps';
+  const isEndPhase = rawPeriod === 'Terminé' || rawPeriod === 'Tirs au but';
+  const rawBaseSec =
+    typeof raw.clockBaseSeconds === 'number' && Number.isFinite(raw.clockBaseSeconds)
+      ? raw.clockBaseSeconds
+      : fallback.clockBaseSeconds;
+  const sanitizedClockBase = isPrePhase
+    ? 0
+    : isHalfPhase
+    ? 45 * 60
+    : Math.max(0, rawBaseSec);
+  const sanitizedClockRunning =
+    isPrePhase || isHalfPhase || isEndPhase ? false : Boolean(raw.clockRunning);
+  const sanitizedAddedTime =
+    isPrePhase || isHalfPhase || isEndPhase
+      ? 0
+      : Math.max(0, Math.min(20, Math.floor(raw.addedTime || 0)));
+
   return {
     ...fallback,
     ...raw,
     orientation,
+    clockBaseSeconds: sanitizedClockBase,
+    clockRunning: sanitizedClockRunning,
+    clockStartedAt: sanitizedClockRunning ? raw.clockStartedAt || Date.now() : null,
+    addedTime: sanitizedAddedTime,
     theme: {
       ...DEFAULT_BROADCAST_THEME,
       ...(raw.theme || {}),
@@ -640,228 +702,6 @@ export function persistSavedProfiles(profiles: SavedBroadcastProfile[]): void {
   }
 }
 
-export function computeElapsedSeconds(
-  state: Pick<
-    BroadcastState,
-    'clockRunning' | 'clockBaseSeconds' | 'clockStartedAt'
-  >,
-  nowMs = Date.now()
-): number {
-  if (!state.clockRunning || !state.clockStartedAt) {
-    return Math.max(0, Math.floor(state.clockBaseSeconds));
-  }
-  const delta = Math.max(0, Math.floor((nowMs - state.clockStartedAt) / 1000));
-  return Math.max(0, Math.floor(state.clockBaseSeconds) + delta);
-}
-
-export function formatMatchClock(totalSeconds: number): string {
-  const safe = Math.max(0, Math.floor(totalSeconds));
-  const mins = Math.floor(safe / 60);
-  const secs = safe % 60;
-  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
-}
-
-export interface BroadcastClockDisplay {
-  /** Main clock text (e.g. "34:18", or "90:00" when in stoppage time) */
-  main: string;
-  /** Live ticking stoppage text when past regulation (e.g. "+03:24"), or null */
-  stoppageLive: string | null;
-  /** Announced/synced stoppage allowance (e.g. "+5'"), or null */
-  addedLabel: string | null;
-  /** Whether we are currently ticking inside stoppage time */
-  inStoppage: boolean;
-}
-
-/**
- * Formats match time cleanly like TV broadcasts (Canal+ / beIN):
- * Never loops back at 45:00 / 90:00 / 120:00; smoothly ticks stoppage seconds continuously until Terminé!
- */
-export function formatBroadcastClock(
-  totalSeconds: number,
-  period: MatchPeriod,
-  addedTime: number
-): BroadcastClockDisplay {
-  const safe = Math.max(0, Math.floor(totalSeconds));
-  const regulationCap =
-    period === '1ère MT'
-      ? 45 * 60
-      : period === '2ème MT'
-      ? 90 * 60
-      : period === 'Prolongations'
-      ? 120 * 60
-      : null;
-
-  if (regulationCap !== null && safe >= regulationCap) {
-    const extraSec = safe - regulationCap;
-    const exMin = Math.floor(extraSec / 60);
-    const exSec = extraSec % 60;
-    const effectiveAdded = Math.max(addedTime || 0, exMin > 0 ? exMin : 0);
-    return {
-      main: formatMatchClock(regulationCap),
-      stoppageLive: `+${String(exMin).padStart(2, '0')}:${String(exSec).padStart(2, '0')}`,
-      addedLabel: effectiveAdded > 0 ? `+${effectiveAdded}'` : null,
-      inStoppage: true,
-    };
-  }
-
-  return {
-    main: formatMatchClock(safe),
-    stoppageLive: null,
-    addedLabel: addedTime > 0 ? `+${addedTime}'` : null,
-    inStoppage: false,
-  };
-}
-
-export interface ClockSyncResult {
-  clockBaseSeconds: number;
-  clockRunning: boolean;
-  clockStartedAt: number | null;
-  addedTime: number;
-  changed: boolean;
-}
-
-/**
- * Monotonic, jitter-free clock reconciliation between local ticking clock and live API updates.
- * Fixes the 90:00 / 45:00 loop bug by NEVER resetting the local seconds when the API reports the same minute,
- * and smoothly advancing into stoppage time (90:00 +01:00 -> +04:00 -> ...) until the match ends!
- */
-export function reconcileSyncedClock(
-  prev: {
-    period: MatchPeriod;
-    clockRunning: boolean;
-    clockBaseSeconds: number;
-    clockStartedAt: number | null;
-    addedTime: number;
-  },
-  incoming: {
-    period: MatchPeriod;
-    elapsedSeconds: number;
-    stoppageMinutes?: number;
-    isClockRunning: boolean;
-  },
-  nowMs = Date.now()
-): ClockSyncResult {
-  const isPreMatch = incoming.period === 'Avant-match';
-  const isStopped =
-    isPreMatch ||
-    incoming.period === 'Mi-temps' ||
-    incoming.period === 'Terminé' ||
-    incoming.period === 'Tirs au but';
-
-  if (isStopped) {
-    const nextBase = isPreMatch
-      ? 0
-      : incoming.elapsedSeconds > 0
-      ? incoming.elapsedSeconds
-      : computeElapsedSeconds(prev, nowMs);
-    const nextAdded = 0;
-    const changed =
-      prev.clockRunning !== false ||
-      prev.clockStartedAt !== null ||
-      prev.clockBaseSeconds !== nextBase ||
-      prev.addedTime !== nextAdded;
-    return {
-      clockBaseSeconds: nextBase,
-      clockRunning: false,
-      clockStartedAt: null,
-      addedTime: nextAdded,
-      changed,
-    };
-  }
-
-  const currentElapsed = computeElapsedSeconds(prev, nowMs);
-  const periodChanged = prev.period !== incoming.period;
-  const incomingStoppage = Math.max(0, incoming.stoppageMinutes || 0);
-  const nextAdded = periodChanged
-    ? incomingStoppage
-    : incomingStoppage > 0
-    ? Math.max(prev.addedTime || 0, incomingStoppage)
-    : prev.addedTime || 0;
-
-  // If period just changed (e.g., Avant-match -> 1ère MT, Mi-temps -> 2ème MT, 2ème MT -> Prolongations), snap cleanly
-  if (periodChanged || !prev.clockRunning || !prev.clockStartedAt) {
-    const targetSec =
-      incoming.elapsedSeconds > 0
-        ? incoming.elapsedSeconds
-        : incoming.period === '2ème MT'
-        ? 45 * 60
-        : incoming.period === 'Prolongations'
-        ? 90 * 60
-        : 0;
-    const changed =
-      prev.clockRunning !== incoming.isClockRunning ||
-      prev.clockBaseSeconds !== targetSec ||
-      prev.addedTime !== nextAdded ||
-      (incoming.isClockRunning && !prev.clockStartedAt);
-    return {
-      clockBaseSeconds: targetSec,
-      clockRunning: incoming.isClockRunning,
-      clockStartedAt: incoming.isClockRunning ? nowMs : null,
-      addedTime: nextAdded,
-      changed,
-    };
-  }
-
-  // Same live period & clock already running smoothly:
-  const currentMin = Math.floor(currentElapsed / 60);
-  const incomingMin = Math.floor(incoming.elapsedSeconds / 60);
-  const regulationCap =
-    incoming.period === '1ère MT'
-      ? 45 * 60
-      : incoming.period === '2ème MT'
-      ? 90 * 60
-      : incoming.period === 'Prolongations'
-      ? 120 * 60
-      : null;
-
-  // CRITICAL: Once in stoppage time (45'+, 90'+, 120'+), NEVER rewind back to 45:00/90:00/120:00
-  // even if the live API lags and keeps reporting "90'" or "90'+2'" while the match continues!
-  // Only jump forward if API reports an even later stoppage minute; otherwise tick continuously until Terminé/Mi-temps.
-  if (regulationCap !== null && currentElapsed >= regulationCap) {
-    if (incoming.elapsedSeconds <= currentElapsed + 35) {
-      return {
-        clockBaseSeconds: prev.clockBaseSeconds,
-        clockRunning: prev.clockRunning,
-        clockStartedAt: prev.clockStartedAt,
-        addedTime: nextAdded,
-        changed: nextAdded !== (prev.addedTime || 0),
-      };
-    }
-    return {
-      clockBaseSeconds: incoming.elapsedSeconds,
-      clockRunning: incoming.isClockRunning,
-      clockStartedAt: incoming.isClockRunning ? nowMs : null,
-      addedTime: nextAdded,
-      changed: true,
-    };
-  }
-
-  // Regular play: if API reports 0, same minute, or lags behind by up to 3 minutes,
-  // NEVER reset local seconds — keep smooth monotonic ticking!
-  if (
-    incoming.elapsedSeconds <= 0 ||
-    incomingMin === currentMin ||
-    (incomingMin < currentMin && currentElapsed - incoming.elapsedSeconds < 180)
-  ) {
-    return {
-      clockBaseSeconds: prev.clockBaseSeconds,
-      clockRunning: prev.clockRunning,
-      clockStartedAt: prev.clockStartedAt,
-      addedTime: nextAdded,
-      changed: nextAdded !== (prev.addedTime || 0),
-    };
-  }
-
-  // API moved ahead to a newer minute OR huge correction (>3min) -> resync cleanly
-  return {
-    clockBaseSeconds: incoming.elapsedSeconds,
-    clockRunning: incoming.isClockRunning,
-    clockStartedAt: incoming.isClockRunning ? nowMs : null,
-    addedTime: nextAdded,
-    changed: true,
-  };
-}
-
 export function getCurrentMinuteString(state: BroadcastState): string {
   const secs = computeElapsedSeconds(state);
   const disp = formatBroadcastClock(secs, state.period, state.addedTime);
@@ -921,9 +761,16 @@ export function useBroadcastSync(
   const [state, setState] = useState<BroadcastState>(() => loadStateFromStorage());
   const [serverConnected, setServerConnected] = useState(false);
   const [overlayClients, setOverlayClients] = useState(0);
+  const [adminClients, setAdminClients] = useState(0);
+  const [syncHealth, setSyncHealth] = useState<SyncHealth>(DEFAULT_SYNC_HEALTH);
+  const [syncLogs, setSyncLogs] = useState<string[]>([]);
 
   const latestStateRef = useRef<BroadcastState>(state);
   latestStateRef.current = state;
+
+  const seqRef = useRef<number>(0);
+  const hydratedFromServerRef = useRef<boolean>(false);
+  const lastLocalEditAtRef = useRef<number>(0);
 
   const channelRef = useRef<BroadcastChannel | null>(null);
   const senderIdRef = useRef<string>(
@@ -933,22 +780,128 @@ export function useBroadcastSync(
   const lastPushAtRef = useRef<number>(0);
   const pendingStateRef = useRef<BroadcastState | null>(null);
 
+  const persistLocalDebouncedTimerRef = useRef<number | null>(null);
+
+  const saveLocalSoon = useCallback((next: BroadcastState) => {
+    if (persistLocalDebouncedTimerRef.current !== null) {
+      window.clearTimeout(persistLocalDebouncedTimerRef.current);
+    }
+    persistLocalDebouncedTimerRef.current = window.setTimeout(() => {
+      persistLocalDebouncedTimerRef.current = null;
+      try {
+        localStorage.setItem(STATE_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+    }, 100);
+  }, []);
+
+  const applyAuthoritativeServerState = useCallback(
+    (
+      rawIncoming: BroadcastState,
+      incomingSeq?: number,
+      reason?: string
+    ) => {
+      if (typeof incomingSeq === 'number' && incomingSeq > 0) {
+        if (incomingSeq < seqRef.current) return;
+        seqRef.current = incomingSeq;
+      }
+
+      // On admin tab, avoid clobbering an active rapid drag/slider edit with our own echoed admin-edit frame
+      if (
+        viewMode === 'admin' &&
+        reason === 'admin-edit' &&
+        (pendingStateRef.current !== null ||
+          Date.now() - lastLocalEditAtRef.current < 800)
+      ) {
+        return;
+      }
+
+      // Play sound on admin tab too when an autonomous server-sync event fires an alert/sound!
+      const prevSoundId = latestStateRef.current.lastSoundEvent?.id;
+      const nextSoundEvent = rawIncoming.lastSoundEvent;
+      if (
+        viewMode === 'admin' &&
+        hydratedFromServerRef.current &&
+        reason &&
+        reason !== 'admin-edit' &&
+        nextSoundEvent &&
+        nextSoundEvent.id !== prevSoundId &&
+        Date.now() - (nextSoundEvent.triggeredAt || 0) < 10_000
+      ) {
+        const target = rawIncoming.soundSettings?.outputTarget || 'both';
+        if (target === 'both' || target === 'admin') {
+          if (nextSoundEvent.customSoundId) {
+            playCustomSoundPad(
+              rawIncoming.soundSettings,
+              nextSoundEvent.customSoundId
+            );
+          } else if (nextSoundEvent.action) {
+            playActionSound(rawIncoming.soundSettings, nextSoundEvent.action);
+          }
+        }
+      }
+
+      hydratedFromServerRef.current = true;
+      setServerConnected(true);
+
+      const normalized = normalizeBroadcastState(rawIncoming);
+      if (
+        latestStateRef.current.updatedAt === normalized.updatedAt &&
+        typeof incomingSeq !== 'number'
+      ) {
+        return;
+      }
+      setState(normalized);
+      saveLocalSoon(normalized);
+      // Mirror server-authored updates to same-origin BroadcastChannel tabs
+      if (
+        channelRef.current &&
+        reason &&
+        reason !== 'admin-edit' &&
+        viewMode === 'admin'
+      ) {
+        channelRef.current.postMessage({
+          senderId: senderIdRef.current,
+          type: 'STATE_SYNC',
+          state: normalized,
+          seq: seqRef.current,
+        });
+      }
+    },
+    [viewMode, saveLocalSoon]
+  );
+
   const pushStateToServer = useCallback(
-    async (next: BroadcastState) => {
+    async (next: BroadcastState, reason = 'admin-edit') => {
       try {
         const res = await fetch(
-          `/api/state?room=${encodeURIComponent(roomId)}`,
+          `/api/live/state?room=${encodeURIComponent(roomId)}`,
           {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ state: next }),
+            body: JSON.stringify({ state: next, reason }),
           }
         );
         if (res.ok) {
-          const json = (await res.json()) as { overlayClients?: number };
+          const json = (await res.json()) as {
+            seq?: number;
+            overlayClients?: number;
+            adminClients?: number;
+            syncHealth?: SyncHealth;
+          };
           setServerConnected(true);
+          if (typeof json.seq === 'number' && json.seq > seqRef.current) {
+            seqRef.current = json.seq;
+          }
           if (typeof json.overlayClients === 'number') {
             setOverlayClients(json.overlayClients);
+          }
+          if (typeof json.adminClients === 'number') {
+            setAdminClients(json.adminClients);
+          }
+          if (json.syncHealth) {
+            setSyncHealth(json.syncHealth);
           }
         }
       } catch {
@@ -959,41 +912,122 @@ export function useBroadcastSync(
   );
 
   const forcePushState = useCallback(() => {
-    void pushStateToServer(latestStateRef.current);
+    void pushStateToServer(latestStateRef.current, 'admin-edit');
   }, [pushStateToServer]);
 
-  // Leading-edge 0ms instant push for discrete actions + 45ms trailing throttle for continuous slider drags
+  // Connect an ESPN match directly on the server so autonomous polling starts instantly
+  const connectMatchOnServer = useCallback(
+    async (
+      fixtureId: string,
+      leagueSlug?: string
+    ): Promise<{ ok: boolean; state?: BroadcastState; error?: string }> => {
+      try {
+        // Ensure room exists on server before connecting
+        if (!hydratedFromServerRef.current) {
+          await pushStateToServer(latestStateRef.current, 'admin-init');
+        }
+        const res = await fetch(
+          `/api/live/connect?room=${encodeURIComponent(roomId)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ fixtureId, leagueSlug }),
+          }
+        );
+        const json = (await res.json()) as {
+          ok?: boolean;
+          seq?: number;
+          state?: BroadcastState;
+          syncHealth?: SyncHealth;
+          syncLogs?: string[];
+          error?: string;
+        };
+        if (!res.ok || !json.ok || !json.state) {
+          return { ok: false, error: json.error || 'Connexion serveur refusée' };
+        }
+        if (json.syncHealth) setSyncHealth(json.syncHealth);
+        if (Array.isArray(json.syncLogs)) setSyncLogs(json.syncLogs);
+        applyAuthoritativeServerState(json.state, json.seq, 'server-connect');
+        return { ok: true, state: json.state };
+      } catch (err) {
+        return {
+          ok: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Impossible de joindre le serveur de synchronisation',
+        };
+      }
+    },
+    [roomId, pushStateToServer, applyAuthoritativeServerState]
+  );
+
+  // Trigger an immediate authoritative server-side sync (main match + standings + multiplex + extra windows)
+  const triggerServerSyncNow = useCallback(async (): Promise<{
+    ok: boolean;
+    changed?: boolean;
+    summary?: string;
+  }> => {
+    try {
+      const res = await fetch(
+        `/api/live/sync-now?room=${encodeURIComponent(roomId)}`,
+        { method: 'POST' }
+      );
+      if (!res.ok) return { ok: false };
+      const json = (await res.json()) as {
+        ok?: boolean;
+        changed?: boolean;
+        summary?: string;
+        seq?: number;
+        state?: BroadcastState;
+        syncHealth?: SyncHealth;
+        syncLogs?: string[];
+      };
+      if (json.syncHealth) setSyncHealth(json.syncHealth);
+      if (Array.isArray(json.syncLogs)) setSyncLogs(json.syncLogs);
+      if (json.state) {
+        applyAuthoritativeServerState(json.state, json.seq, 'server-sync');
+      }
+      return { ok: Boolean(json.ok), changed: json.changed, summary: json.summary };
+    } catch {
+      return { ok: false };
+    }
+  }, [roomId, applyAuthoritativeServerState]);
+
+  // Leading-edge 0ms instant push for discrete actions + 40ms trailing throttle for continuous slider drags
   const scheduleServerPush = useCallback(
     (next: BroadcastState) => {
       const now = Date.now();
       const elapsed = now - lastPushAtRef.current;
 
-      if (elapsed >= 45 && pushTimerRef.current === null) {
+      if (elapsed >= 40 && pushTimerRef.current === null) {
         lastPushAtRef.current = now;
         pendingStateRef.current = null;
-        void pushStateToServer(next);
+        void pushStateToServer(next, 'admin-edit');
         return;
       }
 
       pendingStateRef.current = next;
       if (pushTimerRef.current !== null) return;
-      const waitMs = Math.max(15, 45 - elapsed);
+      const waitMs = Math.max(12, 40 - elapsed);
       pushTimerRef.current = window.setTimeout(() => {
         pushTimerRef.current = null;
         const latest = pendingStateRef.current;
         pendingStateRef.current = null;
         if (latest) {
           lastPushAtRef.current = Date.now();
-          void pushStateToServer(latest);
+          void pushStateToServer(latest, 'admin-edit');
         }
       }, waitMs);
     },
     [pushStateToServer]
   );
 
-  // Sync setup: BroadcastChannel + localStorage + Real-Time Server SSE (/api/stream)
+  // Sync setup: Server-First Hydration + Autonomous Server SSE (/api/live/stream) + BroadcastChannel
   useEffect(() => {
+    let cancelled = false;
     let channel: BroadcastChannel | null = null;
+
     if (typeof BroadcastChannel !== 'undefined') {
       channel = new BroadcastChannel(`${CHANNEL_NAME}_${roomId}`);
       channelRef.current = channel;
@@ -1002,6 +1036,7 @@ export function useBroadcastSync(
           senderId?: string;
           type?: string;
           state?: BroadcastState;
+          seq?: number;
         };
         if (!data || data.senderId === senderIdRef.current) return;
 
@@ -1010,26 +1045,25 @@ export function useBroadcastSync(
             senderId: senderIdRef.current,
             type: 'STATE_SYNC',
             state: latestStateRef.current,
+            seq: seqRef.current,
           });
           return;
         }
 
         if (data.type === 'STATE_SYNC' && data.state) {
+          if (typeof data.seq === 'number' && data.seq < seqRef.current) return;
+          if (typeof data.seq === 'number') seqRef.current = data.seq;
           const normalized = normalizeBroadcastState(data.state);
           setState(normalized);
           if (viewMode === 'overlay') {
-            try {
-              localStorage.setItem(STATE_STORAGE_KEY, JSON.stringify(normalized));
-            } catch {
-              // ignore quota
-            }
+            saveLocalSoon(normalized);
           }
         }
       };
     }
 
     const handleStorage = (e: StorageEvent) => {
-      if (e.key === STATE_STORAGE_KEY && e.newValue) {
+      if (e.key === STATE_STORAGE_KEY && e.newValue && viewMode === 'overlay') {
         try {
           const parsed = JSON.parse(e.newValue) as BroadcastState;
           setState(normalizeBroadcastState(parsed));
@@ -1040,49 +1074,49 @@ export function useBroadcastSync(
     };
     window.addEventListener('storage', handleStorage);
 
-    // ADMIN MODE: publish state immediately & auto-heal if server restarted or lags behind
-    if (viewMode === 'admin') {
-      void pushStateToServer(latestStateRef.current);
-
-      const statusPoll = window.setInterval(async () => {
-        if (typeof document !== 'undefined' && document.hidden) return;
-        try {
-          const res = await fetch(
-            `/api/status?room=${encodeURIComponent(roomId)}`,
-            { cache: 'no-store' }
-          );
-          if (res.ok) {
-            const json = (await res.json()) as {
-              overlayClients?: number;
-              hasState?: boolean;
-              updatedAt?: number | null;
-            };
-            setServerConnected(true);
-            if (typeof json.overlayClients === 'number') {
-              setOverlayClients(json.overlayClients);
-            }
-            if (
-              !json.hasState ||
-              (latestStateRef.current.updatedAt || 0) > (json.updatedAt || 0)
-            ) {
-              void pushStateToServer(latestStateRef.current);
-            }
+    const hydrateFromServer = async () => {
+      try {
+        const res = await fetch(
+          `/api/live/state?room=${encodeURIComponent(roomId)}`,
+          { cache: 'no-store' }
+        );
+        if (cancelled) return;
+        if (res.ok) {
+          const json = (await res.json()) as {
+            seq?: number;
+            state?: BroadcastState | null;
+            overlayClients?: number;
+            adminClients?: number;
+            syncHealth?: SyncHealth;
+            syncLogs?: string[];
+          };
+          setServerConnected(true);
+          if (typeof json.overlayClients === 'number') {
+            setOverlayClients(json.overlayClients);
           }
-        } catch {
-          setServerConnected(false);
+          if (typeof json.adminClients === 'number') {
+            setAdminClients(json.adminClients);
+          }
+          if (json.syncHealth) setSyncHealth(json.syncHealth);
+          if (Array.isArray(json.syncLogs)) setSyncLogs(json.syncLogs);
+
+          if (json.state) {
+            // ALWAYS prefer authoritative server state on boot — never overwrite server with stale localStorage!
+            applyAuthoritativeServerState(json.state, json.seq, 'server-hydrate');
+          } else if (viewMode === 'admin') {
+            // Server room is brand-new -> seed it once with local state
+            hydratedFromServerRef.current = true;
+            await pushStateToServer(latestStateRef.current, 'admin-seed');
+          }
         }
-      }, 8000);
+      } catch {
+        setServerConnected(false);
+      }
+    };
 
-      return () => {
-        window.clearInterval(statusPoll);
-        window.removeEventListener('storage', handleStorage);
-        if (channel) channel.close();
-        channelRef.current = null;
-      };
-    }
+    void hydrateFromServer();
 
-    // OVERLAY MODE: immediately ask open Régie tab AND pull authoritative server state via SSE + fetch
-    if (channel) {
+    if (viewMode === 'overlay' && channel) {
       channel.postMessage({
         senderId: senderIdRef.current,
         type: 'REQUEST_STATE',
@@ -1091,58 +1125,111 @@ export function useBroadcastSync(
 
     let sse: EventSource | null = null;
     let sseHealthy = false;
-    let receivedServerState = false;
-
-    const applyIncomingOverlayState = (rawIncoming: BroadcastState) => {
-      receivedServerState = true;
-      setServerConnected(true);
-      if (
-        rawIncoming.updatedAt &&
-        latestStateRef.current.updatedAt === rawIncoming.updatedAt
-      ) {
-        return;
-      }
-      const normalized = normalizeBroadcastState(rawIncoming);
-      setState(normalized);
-      try {
-        localStorage.setItem(STATE_STORAGE_KEY, JSON.stringify(normalized));
-      } catch {
-        // ignore quota
-      }
-    };
-
-    const pullStateOnce = async () => {
-      try {
-        const res = await fetch(
-          `/api/state?room=${encodeURIComponent(roomId)}`,
-          { cache: 'no-store' }
-        );
-        if (res.ok) {
-          const json = (await res.json()) as { state?: BroadcastState | null };
-          if (json.state) {
-            applyIncomingOverlayState(json.state);
-          }
-        }
-      } catch {
-        // ignore transient network errors
-      }
-    };
-
-    void pullStateOnce();
 
     if (typeof EventSource !== 'undefined') {
-      sse = new EventSource(`/api/stream?room=${encodeURIComponent(roomId)}`);
+      sse = new EventSource(
+        `/api/live/stream?room=${encodeURIComponent(roomId)}&role=${viewMode}`
+      );
       sse.onopen = () => {
         sseHealthy = true;
         setServerConnected(true);
       };
+      sse.addEventListener('init', (evt) => {
+        try {
+          const payload = JSON.parse((evt as MessageEvent).data) as {
+            seq?: number;
+            state?: BroadcastState | null;
+            syncHealth?: SyncHealth;
+            syncLogs?: string[];
+            overlayClients?: number;
+            adminClients?: number;
+          };
+          sseHealthy = true;
+          setServerConnected(true);
+          if (typeof payload.overlayClients === 'number') {
+            setOverlayClients(payload.overlayClients);
+          }
+          if (typeof payload.adminClients === 'number') {
+            setAdminClients(payload.adminClients);
+          }
+          if (payload.syncHealth) setSyncHealth(payload.syncHealth);
+          if (Array.isArray(payload.syncLogs)) setSyncLogs(payload.syncLogs);
+          if (payload.state) {
+            applyAuthoritativeServerState(
+              payload.state,
+              payload.seq,
+              'server-init'
+            );
+          } else if (viewMode === 'admin' && !hydratedFromServerRef.current) {
+            hydratedFromServerRef.current = true;
+            void pushStateToServer(latestStateRef.current, 'admin-seed');
+          }
+        } catch {
+          // ignore malformed init frame
+        }
+      });
       sse.addEventListener('state', (evt) => {
         try {
-          const parsed = JSON.parse((evt as MessageEvent).data) as BroadcastState;
+          const payload = JSON.parse((evt as MessageEvent).data) as {
+            seq?: number;
+            state?: BroadcastState;
+            reason?: string;
+          } & Partial<BroadcastState>;
           sseHealthy = true;
-          applyIncomingOverlayState(parsed);
+          setServerConnected(true);
+          const actualState = (payload.state ||
+            (payload.homeTeam ? (payload as BroadcastState) : null)) as
+            | BroadcastState
+            | null;
+          if (actualState) {
+            applyAuthoritativeServerState(
+              actualState,
+              payload.seq,
+              payload.reason
+            );
+          }
         } catch {
-          // ignore malformed SSE frame
+          // ignore malformed state frame
+        }
+      });
+      sse.addEventListener('sync_log', (evt) => {
+        try {
+          const payload = JSON.parse((evt as MessageEvent).data) as {
+            logs?: string[];
+          };
+          if (Array.isArray(payload.logs)) {
+            setSyncLogs(payload.logs);
+          }
+        } catch {
+          // ignore
+        }
+      });
+      sse.addEventListener('sync_health', (evt) => {
+        try {
+          const payload = JSON.parse((evt as MessageEvent).data) as {
+            health?: SyncHealth;
+          };
+          if (payload.health) {
+            setSyncHealth(payload.health);
+          }
+        } catch {
+          // ignore
+        }
+      });
+      sse.addEventListener('presence', (evt) => {
+        try {
+          const payload = JSON.parse((evt as MessageEvent).data) as {
+            overlayClients?: number;
+            adminClients?: number;
+          };
+          if (typeof payload.overlayClients === 'number') {
+            setOverlayClients(payload.overlayClients);
+          }
+          if (typeof payload.adminClients === 'number') {
+            setAdminClients(payload.adminClients);
+          }
+        } catch {
+          // ignore
         }
       });
       sse.onerror = () => {
@@ -1151,21 +1238,28 @@ export function useBroadcastSync(
       };
     }
 
-    // Keep polling until first authoritative server state arrives or whenever SSE reconnects
+    // Fallback poll ONLY while SSE is unhealthy or before initial server hydration finishes
     const fallbackPoll = window.setInterval(() => {
-      if (!sseHealthy || !receivedServerState) {
-        void pullStateOnce();
+      if (!sseHealthy || !hydratedFromServerRef.current) {
+        void hydrateFromServer();
       }
-    }, 1800);
+    }, viewMode === 'overlay' ? 2000 : 5000);
 
     return () => {
+      cancelled = true;
       window.clearInterval(fallbackPoll);
       if (sse) sse.close();
       window.removeEventListener('storage', handleStorage);
       if (channel) channel.close();
       channelRef.current = null;
     };
-  }, [viewMode, roomId, pushStateToServer]);
+  }, [
+    viewMode,
+    roomId,
+    pushStateToServer,
+    applyAuthoritativeServerState,
+    saveLocalSoon,
+  ]);
 
   const syncLayoutsConsistency = (next: BroadcastState): BroadcastState => {
     const activeOri = next.orientation;
@@ -1232,22 +1326,10 @@ export function useBroadcastSync(
     };
   };
 
-  const storageTimerRef = useRef<number | null>(null);
-
   const broadcast = useCallback(
     (next: BroadcastState) => {
-      // Debounce synchronous localStorage JSON serialization so 60fps drag/sliders never stutter
-      if (storageTimerRef.current !== null) {
-        window.clearTimeout(storageTimerRef.current);
-      }
-      storageTimerRef.current = window.setTimeout(() => {
-        storageTimerRef.current = null;
-        try {
-          localStorage.setItem(STATE_STORAGE_KEY, JSON.stringify(next));
-        } catch {
-          // ignore storage quota errors
-        }
-      }, 100);
+      lastLocalEditAtRef.current = Date.now();
+      saveLocalSoon(next);
 
       if (channelRef.current) {
         channelRef.current.postMessage({
@@ -1260,7 +1342,7 @@ export function useBroadcastSync(
         scheduleServerPush(next);
       }
     },
-    [viewMode, scheduleServerPush]
+    [viewMode, scheduleServerPush, saveLocalSoon]
   );
 
   const updateState = useCallback(
@@ -1450,7 +1532,12 @@ export function useBroadcastSync(
     triggerSound,
     triggerCustomSound,
     forcePushState,
+    connectMatchOnServer,
+    triggerServerSyncNow,
     serverConnected,
     overlayClients,
+    adminClients,
+    syncHealth,
+    syncLogs,
   };
 }

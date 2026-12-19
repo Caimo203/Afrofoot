@@ -606,9 +606,17 @@ export const MatchControlTab: React.FC<MatchControlTabProps> = ({
                     const nextBase =
                       p === 'Avant-match'
                         ? 0
+                        : p === 'Mi-temps'
+                        ? 45 * 60
+                        : p === '2ème MT'
+                        ? Math.max(45 * 60, prev.clockBaseSeconds)
+                        : p === 'Prolongations'
+                        ? Math.max(90 * 60, prev.clockBaseSeconds)
                         : isStoppedPhase
                         ? computeElapsedSeconds(prev)
                         : prev.clockBaseSeconds;
+                    const nextAdded =
+                      isStoppedPhase || p !== prev.period ? 0 : prev.addedTime;
                     const parkedLabel =
                       p === 'Terminé'
                         ? 'MATCH TERMINÉ'
@@ -620,8 +628,8 @@ export const MatchControlTab: React.FC<MatchControlTabProps> = ({
                       period: p,
                       clockRunning: nextClockRunning,
                       clockBaseSeconds: nextBase,
-                      clockStartedAt: nextClockRunning ? prev.clockStartedAt : null,
-                      addedTime: isStoppedPhase ? 0 : prev.addedTime,
+                      clockStartedAt: nextClockRunning ? Date.now() : null,
+                      addedTime: nextAdded,
                       radar: isStoppedPhase
                         ? {
                             ...prev.radar,
@@ -997,7 +1005,7 @@ export const MatchControlTab: React.FC<MatchControlTabProps> = ({
                 ...p,
                 period: 'Mi-temps',
                 clockRunning: false,
-                clockBaseSeconds: computeElapsedSeconds(p),
+                clockBaseSeconds: 45 * 60,
                 clockStartedAt: null,
                 addedTime: 0,
                 radar: {

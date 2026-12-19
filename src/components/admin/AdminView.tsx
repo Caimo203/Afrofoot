@@ -24,6 +24,7 @@ import { createDefaultLineupForTeam } from '../../data/teams';
 import {
   getDefaultModuleLayouts,
   reconcileSyncedClock,
+  SyncHealth,
 } from '../../hooks/useBroadcastSync';
 import { unlockBroadcastAudio } from '../../services/soundEngine';
 import {
@@ -114,6 +115,18 @@ interface AdminViewProps {
   roomId: string;
   serverConnected: boolean;
   overlayClients: number;
+  adminClients: number;
+  syncHealth: SyncHealth;
+  syncLogs: string[];
+  connectMatchOnServer: (
+    fixtureId: string,
+    leagueSlug?: string
+  ) => Promise<{ ok: boolean; state?: BroadcastState; error?: string }>;
+  triggerServerSyncNow: () => Promise<{
+    ok: boolean;
+    changed?: boolean;
+    summary?: string;
+  }>;
   updateState: (updater: (prev: BroadcastState) => BroadcastState) => void;
   replaceState: (next: BroadcastState) => void;
   triggerAlert: (
@@ -131,6 +144,10 @@ export const AdminView: React.FC<AdminViewProps> = ({
   roomId,
   serverConnected,
   overlayClients,
+  syncHealth,
+  syncLogs,
+  connectMatchOnServer,
+  triggerServerSyncNow,
   updateState,
   replaceState,
   triggerAlert,
@@ -456,6 +473,18 @@ export const AdminView: React.FC<AdminViewProps> = ({
       const shouldFetchStandings =
         doStandings &&
         (forceRadarOverride || nowMs - lastStandingsFetchAtRef.current >= 60_000);
+
+      // For ESPN zero-key live matches, trigger the authoritative server-side sync engine directly
+      if (apiSync.provider === 'espn') {
+        try {
+          const srv = await triggerServerSyncNow();
+          if (srv.ok) {
+            return;
+          }
+        } catch {
+          // Fallback silently to direct fetch below only if server endpoint is unreachable
+        }
+      }
 
       try {
         const data =
@@ -1100,7 +1129,13 @@ export const AdminView: React.FC<AdminViewProps> = ({
         setIsSyncingNow(false);
       }
     },
-    [clearReplayTimers, triggerAlert, triggerSound, updateState]
+    [
+      clearReplayTimers,
+      triggerAlert,
+      triggerServerSyncNow,
+      triggerSound,
+      updateState,
+    ]
   );
 
   // One-click Full Radar Automation (enables auto radar, live stats, 5s smart polling, and syncs immediately!)
@@ -1136,11 +1171,18 @@ export const AdminView: React.FC<AdminViewProps> = ({
     return false;
   }, [performLiveSync, updateState]);
 
-  // Quick-connect a real match directly from RadarTab and immediately automate everything
+  // Quick-connect a real match directly from RadarTab via the autonomous server engine
   const handleQuickConnectMatch = useCallback(
     async (m: ApiMatchSummary) => {
       setIsSyncingNow(true);
       try {
+        if (m.provider === 'espn') {
+          const serverRes = await connectMatchOnServer(m.id, m.leagueSlug);
+          if (serverRes.ok) {
+            clearReplayTimers();
+            return;
+          }
+        }
         const imported = await fetchEspnFullMatch(m.id, m.leagueSlug);
         lastStandingsFetchAtRef.current = Date.now();
         const isFinishedImport = imported.period === 'Terminé';
@@ -1275,7 +1317,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
         setIsSyncingNow(false);
       }
     },
-    [clearReplayTimers, updateState]
+    [clearReplayTimers, connectMatchOnServer, updateState]
   );
 
   const handleRefreshMultiplexNow = useCallback(
@@ -1306,9 +1348,11 @@ export const AdminView: React.FC<AdminViewProps> = ({
     [updateState]
   );
 
-  // Smart Adaptive Auto-Polling: stops on Terminé, slows to 20s during Avant-match / Mi-temps, pauses when tab hidden
+  // Browser-side auto-polling is now ONLY used as fallback for private-key providers (thesportsdb / apifootball).
+  // For ESPN zero-key matches, the Node server polls autonomously 24/7 even if this Régie tab is closed!
   useEffect(() => {
     if (
+      state.apiSync.provider === 'espn' ||
       !state.apiSync.autoSyncEnabled ||
       !state.apiSync.connectedFixtureId ||
       state.period === 'Terminé'
@@ -1338,6 +1382,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
       document.removeEventListener('visibilitychange', onVisChange);
     };
   }, [
+    state.apiSync.provider,
     state.apiSync.autoSyncEnabled,
     state.apiSync.connectedFixtureId,
     state.apiSync.syncIntervalSeconds,
@@ -1589,27 +1634,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
     await Promise.all(wins.map((w) => handleSyncExtraWindow(w.id)));
   }, [handleSyncExtraWindow]);
 
-  // Automatic 15s live score refresh for active connected Extra Windows (paused when tab hidden)
-  const activeExtraSyncCount = (state.extraWindows || []).filter(
-    (w) =>
-      w.autoSync !== false &&
-      w.period !== 'Terminé' &&
-      (Boolean(w.connectedFixtureId) ||
-        (w.kind === 'standings' && Boolean(w.connectedLeagueSlug)) ||
-        (w.kind === 'multiplex' &&
-          (w.multiplex?.matches || []).some(
-            (m) => Boolean(m.fixtureId) && !m.isFinished
-          )))
-  ).length;
-
-  useEffect(() => {
-    if (activeExtraSyncCount === 0) return;
-    const timer = window.setInterval(() => {
-      if (document.hidden) return;
-      void handleSyncAllExtraWindows();
-    }, 15_000);
-    return () => window.clearInterval(timer);
-  }, [activeExtraSyncCount, handleSyncAllExtraWindows]);
+  // Secondary ESPN windows are now synchronized autonomously by the Node server scheduler (every 12s).
 
   // Live real-time sync for the main/original Standings module (championship presets)
   const handleSyncMainStandings = useCallback(
@@ -1670,41 +1695,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
     [updateState]
   );
 
-  // Automatic 45s live refresh for the main Standings championship when enabled (paused when tab hidden)
-  useEffect(() => {
-    if (!state.standingsAutoSync || !state.standingsLeagueSlug) return;
-    const timer = window.setInterval(() => {
-      if (document.hidden) return;
-      void handleSyncMainStandings();
-    }, 45_000);
-    return () => window.clearInterval(timer);
-  }, [
-    state.standingsAutoSync,
-    state.standingsLeagueSlug,
-    state.standingsGroupIndex,
-    state.standingsMaxRows,
-    handleSyncMainStandings,
-  ]);
-
-  // Automatic 20s live score refresh for tracked Multiplex other matches (skips finished matches & hidden tabs)
-  const activeMultiplexLiveCount = state.multiplex.matches.filter(
-    (m) => Boolean(m.fixtureId) && !m.isFinished
-  ).length;
-
-  useEffect(() => {
-    if (!state.multiplex.autoSync || activeMultiplexLiveCount === 0) {
-      return;
-    }
-    const timer = window.setInterval(() => {
-      if (document.hidden) return;
-      void handleRefreshMultiplexNow(false);
-    }, 20_000);
-    return () => window.clearInterval(timer);
-  }, [
-    state.multiplex.autoSync,
-    activeMultiplexLiveCount,
-    handleRefreshMultiplexNow,
-  ]);
+  // Main Standings (every 45s) and Multiplex scores (every 15s) are synchronized autonomously by the Node server.
 
   const activeNavLabel =
     NAV_ITEMS.find((n) => n.id === activeTab)?.label || 'Match & Alertes';
@@ -2061,8 +2052,10 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 state={state}
                 updateState={updateState}
                 onManualSyncNow={() => performLiveSync(true)}
-                isSyncingNow={isSyncingNow}
-                syncLog={syncLog}
+                connectMatchOnServer={connectMatchOnServer}
+                syncHealth={syncHealth}
+                isSyncingNow={isSyncingNow || syncHealth.isSyncing}
+                syncLog={syncLogs.length > 0 ? syncLogs : syncLog}
               />
             )}
           </div>
@@ -2104,6 +2097,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 {serverConnected
                   ? overlayClients > 0
                     ? `${overlayClients} LIVE`
+                    : syncHealth.mode === 'server-auto'
+                    ? 'SERVEUR ACTIF'
                     : 'PRÊT'
                   : 'LOCAL'}
               </span>

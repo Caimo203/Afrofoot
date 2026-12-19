@@ -17,12 +17,18 @@ import {
   searchEspnMatches,
   searchTheSportsDbMatches,
 } from '../../services/sportsApi';
+import { SyncHealth } from '../../hooks/useBroadcastSync';
 import { BroadcastState } from '../../types/broadcast';
 
 interface ApiSyncTabProps {
   state: BroadcastState;
   updateState: (updater: (prev: BroadcastState) => BroadcastState) => void;
   onManualSyncNow: () => Promise<void>;
+  connectMatchOnServer?: (
+    fixtureId: string,
+    leagueSlug?: string
+  ) => Promise<{ ok: boolean; state?: BroadcastState; error?: string }>;
+  syncHealth?: SyncHealth;
   isSyncingNow: boolean;
   syncLog: string[];
 }
@@ -31,6 +37,8 @@ export const ApiSyncTab: React.FC<ApiSyncTabProps> = ({
   state,
   updateState,
   onManualSyncNow,
+  connectMatchOnServer,
+  syncHealth,
   isSyncingNow,
   syncLog,
 }) => {
@@ -122,6 +130,26 @@ export const ApiSyncTab: React.FC<ApiSyncTabProps> = ({
     setError(null);
     setSuccessMsg(null);
     try {
+      // For ESPN zero-key live matches, connect directly on the server so autonomous polling
+      // keeps running continuously even when the Régie browser tab is closed or disconnected.
+      if (m.provider === 'espn' && connectMatchOnServer) {
+        const serverRes = await connectMatchOnServer(m.id, m.leagueSlug);
+        if (serverRes.ok && serverRes.state) {
+          const st = serverRes.state;
+          setSuccessMsg(
+            st.period === 'Terminé'
+              ? `Match terminé connecté sur le serveur — Score final affiché et radar arrêté.`
+              : st.period === 'Avant-match'
+              ? `Match à venir connecté sur le serveur — Passage auto en compo officielle et direct au coup d’envoi !`
+              : `Match connecté en synchro serveur autonome (${Math.max(
+                  5,
+                  st.apiSync.syncIntervalSeconds || 5
+                )}s) — Continue même si la régie est fermée.`
+          );
+          return;
+        }
+      }
+
       const imported =
         m.provider === 'espn'
           ? await fetchEspnFullMatch(m.id, m.leagueSlug)
@@ -581,12 +609,32 @@ export const ApiSyncTab: React.FC<ApiSyncTabProps> = ({
           </div>
         </div>
 
-        <p className="text-[11px] text-slate-300/90">
-          Sync intelligente : le chrono avance en continu (y compris en temps
-          additionnel 90+’ sans jamais boucler), aucune mise à jour inutile n’est
-          envoyée si rien n’a changé, et le rythme ralentit automatiquement en
-          Avant-match / Mi-temps.
-        </p>
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <span className="text-emerald-300 font-semibold">
+              {syncHealth?.mode === 'server-auto'
+                ? 'Synchro serveur autonome active — le direct, le chrono, le radar et les alertes continuent même si la régie est fermée.'
+                : syncHealth?.mode === 'stopped'
+                ? 'Match terminé — suivi automatique mis en pause.'
+                : 'Mode manuel — connectez un match pour lancer la synchro serveur autonome.'}
+            </span>
+            {syncHealth?.lastOkAt && (
+              <span className="font-clock text-slate-400">
+                Dernière vérif. :{' '}
+                {new Date(syncHealth.lastOkAt).toLocaleTimeString('fr-FR', {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                  second: '2-digit',
+                })}
+              </span>
+            )}
+          </div>
+          {syncHealth?.lastError && (
+            <div className="px-2.5 py-1.5 rounded-md bg-amber-950/60 border border-amber-500/40 text-[11px] text-amber-200">
+              Reconnexion auto en cours : {syncHealth.lastError}
+            </div>
+          )}
+        </div>
 
         {syncLog.length > 0 && (
           <div className="p-2.5 rounded-lg bg-slate-950/90 border border-slate-800 space-y-1 max-h-28 overflow-y-auto">

@@ -39,8 +39,13 @@ export default function App() {
     triggerSound,
     triggerCustomSound,
     forcePushState,
+    connectMatchOnServer,
+    triggerServerSyncNow,
     serverConnected,
     overlayClients,
+    adminClients,
+    syncHealth,
+    syncLogs,
   } = useBroadcastSync(urlConfig.viewMode, urlConfig.roomId);
 
   if (urlConfig.viewMode === 'overlay') {
@@ -68,6 +73,11 @@ export default function App() {
       roomId={urlConfig.roomId}
       serverConnected={serverConnected}
       overlayClients={overlayClients}
+      adminClients={adminClients}
+      syncHealth={syncHealth}
+      syncLogs={syncLogs}
+      connectMatchOnServer={connectMatchOnServer}
+      triggerServerSyncNow={triggerServerSyncNow}
       updateState={updateState}
       replaceState={replaceState}
       triggerAlert={triggerAlert}

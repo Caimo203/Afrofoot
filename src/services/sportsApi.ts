@@ -14,6 +14,10 @@ import {
   TeamProfile,
 } from '../types/broadcast';
 import { createDefaultLineupForTeam } from '../data/teams';
+import {
+  detectEspnPeriod,
+  parseClockInfo as parseSharedClockInfo,
+} from '../utils/clockAndPeriod.ts';
 
 export interface ApiMatchSummary {
   id: string;
@@ -175,69 +179,12 @@ function mapRole(pos?: string | null): PlayerRole {
   return 'FWD';
 }
 
-export interface ParsedClockInfo {
-  baseMinutes: number;
-  stoppageMinutes: number;
-  totalSeconds: number;
-}
-
-function parseClockInfo(
-  clockStr?: string,
-  rawSeconds?: number
-): ParsedClockInfo {
-  if (clockStr) {
-    const cleaned = String(clockStr).trim();
-    // Match stoppage formats: "90'+4'", "90+4'", "45'+2", "105'+1'", "90+4:12"
-    const stoppageMatch = cleaned.match(/(\d+)\s*'?\s*\+\s*(\d+)(?::(\d+))?/);
-    if (stoppageMatch) {
-      const baseMinutes = parseInt(stoppageMatch[1], 10) || 0;
-      const stoppageMinutes = parseInt(stoppageMatch[2], 10) || 0;
-      const extraSecs = stoppageMatch[3] ? parseInt(stoppageMatch[3], 10) || 0 : 0;
-      return {
-        baseMinutes,
-        stoppageMinutes,
-        totalSeconds: (baseMinutes + stoppageMinutes) * 60 + extraSecs,
-      };
-    }
-
-    // Match MM:SS format: "84:23"
-    const mmssMatch = cleaned.match(/(\d+):(\d+)/);
-    if (mmssMatch) {
-      const mins = parseInt(mmssMatch[1], 10) || 0;
-      const secs = Math.min(59, parseInt(mmssMatch[2], 10) || 0);
-      return {
-        baseMinutes: mins,
-        stoppageMinutes: 0,
-        totalSeconds: mins * 60 + secs,
-      };
-    }
-
-    // Match simple minute format: "67'" or "90'"
-    const minMatch = cleaned.match(/(\d+)/);
-    if (minMatch) {
-      const mins = parseInt(minMatch[1], 10) || 0;
-      return {
-        baseMinutes: mins,
-        stoppageMinutes: 0,
-        totalSeconds: mins * 60,
-      };
-    }
-  }
-
-  if (typeof rawSeconds === 'number' && Number.isFinite(rawSeconds) && rawSeconds > 0) {
-    const mins = Math.floor(rawSeconds / 60);
-    return {
-      baseMinutes: mins,
-      stoppageMinutes: 0,
-      totalSeconds: Math.floor(rawSeconds),
-    };
-  }
-
-  return { baseMinutes: 0, stoppageMinutes: 0, totalSeconds: 0 };
+function parseClockInfo(clockStr?: string, rawSeconds?: number) {
+  return parseSharedClockInfo(clockStr, rawSeconds);
 }
 
 function parseClockMinutes(clockStr?: string): number {
-  const info = parseClockInfo(clockStr);
+  const info = parseSharedClockInfo(clockStr);
   return info.baseMinutes + info.stoppageMinutes;
 }
 
@@ -381,28 +328,7 @@ function parseEspnStandingsEntries(entries: Record<string, any>[]): StandingRow[
 }
 
 function mapEspnPeriod(status?: Record<string, any>): MatchPeriod {
-  const name = String(status?.type?.name || '').toUpperCase();
-  const state = String(status?.type?.state || 'pre').toLowerCase();
-  const completed = Boolean(status?.type?.completed);
-  const periodNum = Number(status?.period) || 0;
-
-  if (
-    state === 'post' ||
-    completed ||
-    name.includes('FULL_TIME') ||
-    name.includes('FINAL') ||
-    name.includes('POSTPONED') ||
-    name.includes('CANCELED') ||
-    name.includes('ABANDONED')
-  ) {
-    return 'Terminé';
-  }
-  if (state === 'pre') return 'Avant-match';
-  if (name.includes('HALFTIME')) return 'Mi-temps';
-  if (name.includes('SHOOTOUT') || name.includes('PEN')) return 'Tirs au but';
-  if (periodNum >= 3 || name.includes('EXTRA')) return 'Prolongations';
-  if (periodNum === 2) return '2ème MT';
-  return '1ère MT';
+  return detectEspnPeriod(status);
 }
 
 export async function fetchEspnFullMatch(
@@ -478,6 +404,8 @@ export async function fetchEspnFullMatch(
   const clockInfo =
     period === 'Avant-match'
       ? { baseMinutes: 0, stoppageMinutes: 0, totalSeconds: 0 }
+      : period === 'Mi-temps'
+      ? { baseMinutes: 45, stoppageMinutes: 0, totalSeconds: 45 * 60 }
       : parseClockInfo(
           statusObj?.displayClock || statusObj?.type?.shortDetail,
           typeof statusObj?.clock === 'number' ? statusObj.clock : undefined
