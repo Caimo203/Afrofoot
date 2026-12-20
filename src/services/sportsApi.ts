@@ -217,7 +217,9 @@ export async function searchEspnMatches(
     slug
   )}/scoreboard?dates=${encodeURIComponent(compactDate)}`;
 
-  const res = await fetch(url);
+  const res = await fetch(`${url}&_=${Math.floor(Date.now() / 1000)}`, {
+    cache: 'no-store',
+  });
   if (!res.ok) {
     throw new Error(`Impossible de charger les matchs du jour (${res.status})`);
   }
@@ -340,7 +342,8 @@ export async function fetchEspnFullMatch(
   const sumRes = await fetch(
     `https://site.api.espn.com/apis/site/v2/sports/soccer/all/summary?event=${encodeURIComponent(
       eventId
-    )}`
+    )}&_=${Math.floor(Date.now() / 1000)}`,
+    { cache: 'no-store' }
   );
   if (!sumRes.ok) {
     throw new Error(`Match introuvable sur le flux direct (${sumRes.status})`);
@@ -1107,7 +1110,8 @@ export async function refreshMultiplexMatches(
         const res = await fetch(
           `https://site.api.espn.com/apis/site/v2/sports/soccer/all/summary?event=${encodeURIComponent(
             item.fixtureId
-          )}`
+          )}&_=${Math.floor(Date.now() / 1000)}`,
+          { cache: 'no-store' }
         );
         if (!res.ok) return item;
         const sum = await res.json();

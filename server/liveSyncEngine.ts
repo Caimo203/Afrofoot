@@ -197,14 +197,22 @@ function zeroStats(): RadarMatchStats {
   };
 }
 
-async function fetchJsonWithTimeout(url: string, timeoutMs = 8000): Promise<Record<string, any>> {
+function withCacheBuster(url: string): string {
+  const sep = url.includes('?') ? '&' : '?';
+  return `${url}${sep}_=${Math.floor(Date.now() / 1000)}`;
+}
+
+async function fetchJsonWithTimeout(url: string, timeoutMs = 4500): Promise<Record<string, any>> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(url, {
+    const res = await fetch(withCacheBuster(url), {
       signal: controller.signal,
+      cache: 'no-store',
       headers: {
         Accept: 'application/json',
+        'Cache-Control': 'no-cache, no-store',
+        Pragma: 'no-cache',
         'User-Agent': 'AfroFootRegieLive/2.0',
       },
     });
@@ -215,6 +223,38 @@ async function fetchJsonWithTimeout(url: string, timeoutMs = 8000): Promise<Reco
   } finally {
     clearTimeout(timer);
   }
+}
+
+// Deduplicate concurrent/rapid summary requests for the same ESPN event across main match, multiplex, and extra windows
+const summaryInFlight = new Map<string, Promise<Record<string, any>>>();
+const summaryRecentCache = new Map<string, { at: number; data: Record<string, any> }>();
+
+async function fetchEspnSummaryFast(eventId: string, timeoutMs = 4500): Promise<Record<string, any>> {
+  const cached = summaryRecentCache.get(eventId);
+  if (cached && Date.now() - cached.at < 800) {
+    return cached.data;
+  }
+  const existing = summaryInFlight.get(eventId);
+  if (existing) {
+    return existing;
+  }
+  const promise = fetchJsonWithTimeout(
+    `https://site.api.espn.com/apis/site/v2/sports/soccer/all/summary?event=${encodeURIComponent(eventId)}`,
+    timeoutMs
+  )
+    .then((data) => {
+      summaryRecentCache.set(eventId, { at: Date.now(), data });
+      if (summaryRecentCache.size > 40) {
+        const oldestKey = summaryRecentCache.keys().next().value;
+        if (oldestKey) summaryRecentCache.delete(oldestKey);
+      }
+      return data;
+    })
+    .finally(() => {
+      summaryInFlight.delete(eventId);
+    });
+  summaryInFlight.set(eventId, promise);
+  return promise;
 }
 
 function parseStandingsEntries(entries: Record<string, any>[]): StandingRow[] {
@@ -345,12 +385,7 @@ export async function fetchEspnMatchOnServer(
   options: { includeStandings?: boolean; includeProbableLineups?: boolean } = {}
 ): Promise<ServerMatchSnapshot> {
   const { includeStandings = false, includeProbableLineups = false } = options;
-  const sum = await fetchJsonWithTimeout(
-    `https://site.api.espn.com/apis/site/v2/sports/soccer/all/summary?event=${encodeURIComponent(
-      eventId
-    )}`,
-    8000
-  );
+  const sum = await fetchEspnSummaryFast(eventId, 4500);
 
   const headerComp = sum.header?.competitions?.[0];
   if (!headerComp) {
@@ -869,12 +904,7 @@ async function refreshMultiplexOnServer(items: MultiplexMatchItem[]): Promise<Mu
     items.map(async (item) => {
       if (!item.fixtureId || item.isFinished) return item;
       try {
-        const sum = await fetchJsonWithTimeout(
-          `https://site.api.espn.com/apis/site/v2/sports/soccer/all/summary?event=${encodeURIComponent(
-            item.fixtureId
-          )}`,
-          6000
-        );
+        const sum = await fetchEspnSummaryFast(item.fixtureId, 4000);
         const headerComp = sum.header?.competitions?.[0];
         if (!headerComp) return item;
         const competitors: Record<string, any>[] = headerComp.competitors || [];
@@ -1106,12 +1136,14 @@ export async function connectEspnMatchOnServer(
         connectedFixtureLabel: `${data.homeTeam.name} vs ${data.awayTeam.name} (${data.competitionName})`,
         autoSyncEnabled: !isFinished,
         syncRadar: true,
-        syncIntervalSeconds: Math.max(4, latestState.apiSync.syncIntervalSeconds || 5),
+        syncIntervalSeconds: Math.max(1, latestState.apiSync.syncIntervalSeconds || 2),
         lastSyncedAt: nowMs,
         processedEventKeys: data.events.map((e) => e.key),
       },
     };
 
+    const initialIntervalMs = Math.max(1, nextState.apiSync.syncIntervalSeconds || 2) * 1000;
+    const initialDelayMs = isPreMatch || isHalftime ? 4_000 : initialIntervalMs;
     room.lastMainStandingsFetchAt = nowMs;
     room.syncHealth = {
       mode: isFinished ? 'stopped' : 'server-auto',
@@ -1121,9 +1153,9 @@ export async function connectEspnMatchOnServer(
       lastChangeAt: nowMs,
       consecutiveErrors: 0,
       lastError: null,
-      nextSyncInMs: isFinished ? null : 5000,
+      nextSyncInMs: isFinished ? null : initialDelayMs,
     };
-    room.nextMainSyncAt = nowMs + (isPreMatch || isHalftime ? 12_000 : 5_000);
+    room.nextMainSyncAt = nowMs + initialDelayMs;
 
     callbacks.commitServerUpdate(room, nextState, 'connect');
     callbacks.emitSyncLog(
@@ -1161,22 +1193,15 @@ export async function syncRoomMainMatch(
   const fixtureId = apiSync.connectedFixtureId;
   const leagueSlug = apiSync.connectedLeagueSlug;
   const nowMs = Date.now();
-  const shouldFetchStandings =
-    (apiSync.syncStandings ?? true) &&
-    (force || nowMs - room.lastMainStandingsFetchAt >= 60_000);
-
   room.syncHealth.isSyncing = true;
   room.syncHealth.lastAttemptAt = nowMs;
-  callbacks.emitSyncHealth(room);
 
   try {
+    // Keep live score/clock/radar poll ALWAYS a single fast summary request (standings sync independently!)
     const data = await fetchEspnMatchOnServer(fixtureId, leagueSlug, {
-      includeStandings: shouldFetchStandings,
+      includeStandings: false,
       includeProbableLineups: false,
     });
-    if (shouldFetchStandings) {
-      room.lastMainStandingsFetchAt = nowMs;
-    }
 
     // Read fresh room state AFTER await so manual Régie edits made during fetch are NEVER overwritten!
     const current = room.state;
@@ -1285,9 +1310,9 @@ export async function syncRoomMainMatch(
       JSON.stringify(data.standings) !== JSON.stringify(current.standings);
     const autoStopping = isFinishedNow && current.apiSync.autoSyncEnabled;
 
-    // Schedule next poll adaptively (fast in live play, calm during Avant-match / Mi-temps, off on Terminé)
-    const liveIntervalMs = Math.max(4, current.apiSync.syncIntervalSeconds || 5) * 1000;
-    const nextDelayMs = isPreMatchNow || isHalftimeNow ? 12_000 : liveIntervalMs;
+    // Schedule next poll adaptively (ultra-fast in live play, quick 4s during Avant-match / Mi-temps, off on Terminé)
+    const liveIntervalMs = Math.max(1, current.apiSync.syncIntervalSeconds || 2) * 1000;
+    const nextDelayMs = isPreMatchNow || isHalftimeNow ? 4_000 : liveIntervalMs;
     room.nextMainSyncAt = nowMs + nextDelayMs;
 
     room.syncHealth = {
@@ -1577,8 +1602,8 @@ export async function syncRoomMainMatch(
     room.syncHealth.consecutiveErrors += 1;
     const msg = err instanceof Error ? err.message : 'Erreur réseau ESPN';
     room.syncHealth.lastError = msg;
-    // Exponential backoff (8s -> 16s -> 30s max) so server auto-recovers smoothly without hammering
-    const backoffMs = Math.min(30_000, 8_000 * Math.pow(1.6, Math.min(4, room.syncHealth.consecutiveErrors - 1)));
+    // Fast exponential backoff (2s -> 3.2s -> 5.1s -> 10s max) for rapid recovery
+    const backoffMs = Math.min(10_000, 2_000 * Math.pow(1.6, Math.min(4, room.syncHealth.consecutiveErrors - 1)));
     room.nextMainSyncAt = nowMs + backoffMs;
     callbacks.emitSyncLog(room, `[${stampNow(nowMs)}] Reconnexion auto (${msg})…`);
     callbacks.emitSyncHealth(room);
@@ -1597,7 +1622,7 @@ export async function syncRoomStandings(
   if (room.inFlightStandings) return;
   room.inFlightStandings = true;
   const nowMs = Date.now();
-  room.nextStandingsSyncAt = nowMs + 45_000;
+  room.nextStandingsSyncAt = nowMs + 15_000;
   try {
     const res = await fetchStandingsOnServer(
       current.standingsLeagueSlug,
@@ -1644,7 +1669,7 @@ export async function syncRoomMultiplex(
   if (room.inFlightMultiplex) return;
   room.inFlightMultiplex = true;
   const nowMs = Date.now();
-  room.nextMultiplexSyncAt = nowMs + 15_000;
+  room.nextMultiplexSyncAt = nowMs + 4_000;
   try {
     const freshList = await refreshMultiplexOnServer(items);
     const freshState = room.state;
@@ -1843,7 +1868,7 @@ export async function syncRoomExtraWindows(
   if (room.inFlightExtra) return;
   room.inFlightExtra = true;
   const nowMs = Date.now();
-  room.nextExtraWindowsSyncAt = nowMs + 12_000;
+  room.nextExtraWindowsSyncAt = nowMs + 3_000;
   try {
     const patches = await Promise.all(
       targets.map(async (w) => {
@@ -1964,5 +1989,5 @@ export function startAutonomousSyncScheduler(callbacks: SyncEngineCallbacks): No
         void syncRoomExtraWindows(room, callbacks);
       }
     }
-  }, 1000);
+  }, 400);
 }

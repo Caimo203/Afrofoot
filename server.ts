@@ -433,12 +433,20 @@ async function startServer() {
       };
     }
 
-    // Update autonomous scheduler timing immediately if user connected/changed match or toggled auto-sync
+    // Update autonomous scheduler timing immediately if user connected/changed match, toggled auto-sync, or adjusted interval
+    const prevInterval = room.state?.apiSync?.syncIntervalSeconds;
     const nextFixtureId = merged.apiSync?.connectedFixtureId;
     const nextAutoEnabled = Boolean(merged.apiSync?.autoSyncEnabled);
-    if (nextFixtureId !== prevFixtureId || nextAutoEnabled !== prevAutoEnabled) {
-      room.nextMainSyncAt = nextAutoEnabled ? Date.now() + 300 : Date.now() + 10_000;
-      room.lastMainStandingsFetchAt = 0;
+    const nextInterval = merged.apiSync?.syncIntervalSeconds;
+    if (
+      nextFixtureId !== prevFixtureId ||
+      nextAutoEnabled !== prevAutoEnabled ||
+      nextInterval !== prevInterval
+    ) {
+      room.nextMainSyncAt = nextAutoEnabled ? Date.now() + 80 : Date.now() + 10_000;
+      if (nextFixtureId !== prevFixtureId) {
+        room.lastMainStandingsFetchAt = 0;
+      }
     }
 
     if (merged.apiSync?.provider === 'espn' && nextFixtureId && nextAutoEnabled && merged.period !== 'Terminé') {
@@ -624,6 +632,7 @@ async function startServer() {
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
     res.setHeader('X-Accel-Buffering', 'no');
+    res.socket?.setNoDelay(true);
     res.flushHeaders?.();
 
     const targetSet = role === 'admin' ? room.adminClients : room.overlayClients;

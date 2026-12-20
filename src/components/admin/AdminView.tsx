@@ -1160,7 +1160,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
         autoSyncEnabled:
           Boolean(prev.apiSync.connectedFixtureId) &&
           prev.period !== 'Terminé',
-        syncIntervalSeconds: Math.max(5, prev.apiSync.syncIntervalSeconds || 5),
+        syncIntervalSeconds: Math.max(1, prev.apiSync.syncIntervalSeconds || 2),
       },
     }));
 
@@ -1308,7 +1308,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
             connectedFixtureLabel: `${m.homeName} vs ${m.awayName} (${m.leagueName})`,
             autoSyncEnabled: !isFinishedImport,
             syncRadar: true,
-            syncIntervalSeconds: Math.max(5, prev.apiSync.syncIntervalSeconds || 5),
+            syncIntervalSeconds: Math.max(1, prev.apiSync.syncIntervalSeconds || 2),
             lastSyncedAt: Date.now(),
             processedEventKeys: imported.events.map((ev) => ev.key),
           },
@@ -1362,8 +1362,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
     const isIdlePhase =
       state.period === 'Avant-match' || state.period === 'Mi-temps';
     const intervalMs = isIdlePhase
-      ? 20_000
-      : Math.max(5, state.apiSync.syncIntervalSeconds || 5) * 1000;
+      ? 5_000
+      : Math.max(1, state.apiSync.syncIntervalSeconds || 2) * 1000;
 
     const timer = window.setInterval(() => {
       if (document.hidden) return;

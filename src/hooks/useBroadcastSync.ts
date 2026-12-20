@@ -431,7 +431,7 @@ export function createInitialBroadcastState(): BroadcastState {
       theSportsDbKey: '3',
       apiFootballKey: '',
       autoSyncEnabled: false,
-      syncIntervalSeconds: 5,
+      syncIntervalSeconds: 2,
       syncScoreAndClock: true,
       syncLineups: true,
       syncStandings: true,
@@ -660,7 +660,7 @@ export function normalizeBroadcastState(
     apiSync: {
       ...fallback.apiSync,
       ...(raw.apiSync || {}),
-      syncIntervalSeconds: raw.apiSync?.syncIntervalSeconds || 5,
+      syncIntervalSeconds: raw.apiSync?.syncIntervalSeconds || 2,
       syncRadar: raw.apiSync?.syncRadar ?? true,
     },
     lineups: {
@@ -994,13 +994,13 @@ export function useBroadcastSync(
     }
   }, [roomId, applyAuthoritativeServerState]);
 
-  // Leading-edge 0ms instant push for discrete actions + 40ms trailing throttle for continuous slider drags
+  // Leading-edge 0ms instant push for discrete actions + 25ms trailing throttle for continuous slider drags
   const scheduleServerPush = useCallback(
     (next: BroadcastState) => {
       const now = Date.now();
       const elapsed = now - lastPushAtRef.current;
 
-      if (elapsed >= 40 && pushTimerRef.current === null) {
+      if (elapsed >= 25 && pushTimerRef.current === null) {
         lastPushAtRef.current = now;
         pendingStateRef.current = null;
         void pushStateToServer(next, 'admin-edit');
@@ -1009,7 +1009,7 @@ export function useBroadcastSync(
 
       pendingStateRef.current = next;
       if (pushTimerRef.current !== null) return;
-      const waitMs = Math.max(12, 40 - elapsed);
+      const waitMs = Math.max(10, 25 - elapsed);
       pushTimerRef.current = window.setTimeout(() => {
         pushTimerRef.current = null;
         const latest = pendingStateRef.current;
@@ -1243,7 +1243,7 @@ export function useBroadcastSync(
       if (!sseHealthy || !hydratedFromServerRef.current) {
         void hydrateFromServer();
       }
-    }, viewMode === 'overlay' ? 2000 : 5000);
+    }, viewMode === 'overlay' ? 1000 : 3000);
 
     return () => {
       cancelled = true;

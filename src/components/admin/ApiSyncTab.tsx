@@ -142,8 +142,8 @@ export const ApiSyncTab: React.FC<ApiSyncTabProps> = ({
               : st.period === 'Avant-match'
               ? `Match à venir connecté sur le serveur — Passage auto en compo officielle et direct au coup d’envoi !`
               : `Match connecté en synchro serveur autonome (${Math.max(
-                  5,
-                  st.apiSync.syncIntervalSeconds || 5
+                  1,
+                  st.apiSync.syncIntervalSeconds || 2
                 )}s) — Continue même si la régie est fermée.`
           );
           return;
@@ -287,7 +287,7 @@ export const ApiSyncTab: React.FC<ApiSyncTabProps> = ({
           connectedFixtureLabel: `${m.homeName} vs ${m.awayName} (${m.leagueName})`,
           autoSyncEnabled: !isFinishedImport,
           syncRadar: true,
-          syncIntervalSeconds: Math.max(5, prev.apiSync.syncIntervalSeconds || 5),
+          syncIntervalSeconds: Math.max(1, prev.apiSync.syncIntervalSeconds || 2),
           lastSyncedAt: Date.now(),
           processedEventKeys: imported.events.map((ev) => ev.key),
         },
@@ -308,9 +308,9 @@ export const ApiSyncTab: React.FC<ApiSyncTabProps> = ({
           ? `Match terminé importé (${parts.join(', ')}) — Score final affiché et radar arrêté.`
           : isPreMatchImport
           ? `Match à venir synchronisé (${parts.join(', ')}) — Passage auto en compo officielle et direct au coup d’envoi !`
-          : `Match importé (${parts.join(', ')}) et synchronisation intelligente (${Math.max(
-              5,
-              apiSync.syncIntervalSeconds || 5
+          : `Match importé (${parts.join(', ')}) et synchronisation rapide (${Math.max(
+              1,
+              apiSync.syncIntervalSeconds || 2
             )}s) activée ! Tout reste modifiable à la main.`
       );
     } catch (err) {
@@ -504,7 +504,7 @@ export const ApiSyncTab: React.FC<ApiSyncTabProps> = ({
               }`}
             >
               {apiSync.autoSyncEnabled
-                ? `Auto-Sync (${Math.max(5, apiSync.syncIntervalSeconds || 5)}s) : ACTIF`
+                ? `Auto-Sync (${Math.max(1, apiSync.syncIntervalSeconds || 2)}s) : ACTIF`
                 : 'Activer Auto-Sync'}
             </button>
           </div>
@@ -587,7 +587,7 @@ export const ApiSyncTab: React.FC<ApiSyncTabProps> = ({
 
           <div className="flex items-center gap-1.5">
             <span className="text-slate-400">Fréquence :</span>
-            {[5, 10, 15, 30].map((sec) => (
+            {[1, 2, 3, 5, 10].map((sec) => (
               <button
                 key={sec}
                 type="button"
@@ -598,7 +598,7 @@ export const ApiSyncTab: React.FC<ApiSyncTabProps> = ({
                   }))
                 }
                 className={`px-2 py-0.5 rounded font-clock font-bold ${
-                  Math.max(5, apiSync.syncIntervalSeconds || 5) === sec
+                  Math.max(1, apiSync.syncIntervalSeconds || 2) === sec
                     ? 'bg-[#F59E0B] text-[#0F172A]'
                     : 'bg-slate-800 text-slate-300'
                 }`}
